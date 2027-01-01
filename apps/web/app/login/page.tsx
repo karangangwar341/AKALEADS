@@ -12,7 +12,6 @@ import {
   Loader2,
   Megaphone,
   Shield,
-  Sparkles,
   Users,
 } from "lucide-react";
 import { apiFetch, setAuth } from "@/lib/api";
@@ -63,9 +62,13 @@ export default function LoginPage() {
         <div className="hidden lg:flex w-full lg:w-1/2 flex-col justify-center px-12 xl:px-24 py-12">
           <div className="max-w-xl">
             <div className="flex items-center gap-3.5 mb-10 group">
-              <div className="w-12 h-12 bg-primary rounded-xl flex items-center justify-center shadow-lg shadow-primary/25 group-hover:scale-105 transition-transform">
-                <Sparkles className="w-6 h-6 text-white" />
-              </div>
+              <img
+                src="/logo.svg"
+                alt="AKA Innovations"
+                width={48}
+                height={48}
+                className="w-12 h-12 object-contain shrink-0 group-hover:scale-105 transition-transform"
+              />
               <div>
                 <h1 className="text-2xl font-bold text-foreground leading-none tracking-tight">
                   AKA Growth Engine
@@ -106,9 +109,13 @@ export default function LoginPage() {
         <div className="w-full lg:w-1/2 flex flex-col items-center justify-center px-4 sm:px-6 py-12 lg:bg-white/40 lg:backdrop-blur-sm lg:border-l border-border">
           {/* Mobile Logo */}
           <div className="flex items-center gap-3 mb-8 lg:hidden">
-            <div className="w-10 h-10 bg-primary rounded-xl flex items-center justify-center shadow-lg shadow-primary/25">
-              <Sparkles className="w-5 h-5 text-white" />
-            </div>
+            <img
+              src="/logo.svg"
+              alt="AKA Innovations"
+              width={40}
+              height={40}
+              className="w-10 h-10 object-contain shrink-0"
+            />
             <div>
               <h1 className="text-xl font-bold text-foreground leading-none">AKA Growth Engine</h1>
               <span className="text-[9px] uppercase tracking-[0.22em] font-bold text-primary">

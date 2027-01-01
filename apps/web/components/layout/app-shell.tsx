@@ -23,7 +23,6 @@ import {
   Moon,
   Plug,
   Search,
-  Sparkles,
   Sun,
   User,
   Users,
@@ -175,9 +174,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             isCollapsed ? "justify-center px-0 py-6" : "gap-3 px-5 py-5"
           }`}
         >
-          <div className="w-9 h-9 rounded-xl bg-primary/15 border border-primary/25 flex items-center justify-center shadow-lg shadow-primary/10 transition hover:scale-105 shrink-0">
-            <Sparkles size={18} className="text-primary" />
-          </div>
+          <img
+            src="/logo.svg"
+            alt="AKA Innovations"
+            width={36}
+            height={36}
+            className="w-9 h-9 object-contain shrink-0 transition hover:scale-105"
+          />
 
           {showLabels && (
             <div className="flex-1 min-w-0">
