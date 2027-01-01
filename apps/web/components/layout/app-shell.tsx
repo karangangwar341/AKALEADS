@@ -28,6 +28,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { apiFetch, clearAuth, getStoredUser, subscribeApiLoading, type AuthUser } from "@/lib/api";
 
 const NAV_GROUPS = [
@@ -65,6 +66,7 @@ const ALL_NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
+  const queryClient = useQueryClient();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [ready, setReady] = useState(false);
   const [slowBoot, setSlowBoot] = useState(false);
@@ -127,6 +129,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const handleLogout = async () => {
     await apiFetch("/auth/logout", { method: "POST" }).catch(() => {});
+    queryClient.clear();
     clearAuth();
     router.replace("/login");
   };

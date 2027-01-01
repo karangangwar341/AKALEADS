@@ -43,10 +43,31 @@ export function setAuth(token: string, user: AuthUser): void {
   window.localStorage.setItem(USER_KEY, JSON.stringify(user));
 }
 
+type CacheEntry = { data: any; timestamp: number };
+const _getCache = new Map<string, CacheEntry>();
+const _inFlightGets = new Map<string, Promise<any>>();
+const DEFAULT_CACHE_TTL_MS = 60 * 1000; // 60s fresh window across page transitions
+
+export function clearApiCache(): void {
+  _getCache.clear();
+  _inFlightGets.clear();
+}
+
+export function getCachedApiData<T = any>(path: string, maxAgeMs = 10 * 60 * 1000): T | undefined {
+  const entry = _getCache.get(path);
+  if (!entry) return undefined;
+  if (Date.now() - entry.timestamp > maxAgeMs) {
+    _getCache.delete(path);
+    return undefined;
+  }
+  return entry.data as T;
+}
+
 export function clearAuth(): void {
   if (typeof window === "undefined") return;
   window.localStorage.removeItem(TOKEN_KEY);
   window.localStorage.removeItem(USER_KEY);
+  clearApiCache();
 }
 
 type LoadingListener = (activeCount: number) => void;
@@ -66,6 +87,22 @@ export function subscribeApiLoading(listener: LoadingListener): () => void {
 }
 
 export async function apiFetch<T = any>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = (init.method || "GET").toUpperCase();
+  const isGet = method === "GET" && !init.body;
+  const cacheKey = path;
+
+  // Serve fresh cached GET responses instantly (0ms on page switches)
+  if (isGet && init.cache !== "no-store") {
+    const cached = _getCache.get(cacheKey);
+    if (cached && Date.now() - cached.timestamp < DEFAULT_CACHE_TTL_MS) {
+      return cached.data as T;
+    }
+    const existing = _inFlightGets.get(cacheKey);
+    if (existing) {
+      return existing as Promise<T>;
+    }
+  }
+
   const token = getToken();
   const headers = new Headers(init.headers || {});
   if (!(init.body instanceof FormData) && !headers.has("Content-Type")) {
@@ -74,25 +111,42 @@ export async function apiFetch<T = any>(path: string, init: RequestInit = {}): P
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
   }
-  _inFlightCount += 1;
-  _notifyLoading();
-  try {
-    const resp = await fetch(`${API_BASE}${path}`, { ...init, headers, credentials: "include" });
-    const json = await resp.json().catch(() => ({}));
-    if (resp.status === 401 && typeof window !== "undefined" && !path.startsWith("/auth/login")) {
-      clearAuth();
-      window.location.replace("/login");
-      throw new Error("Session expired. Please sign in again.");
-    }
-    if (!resp.ok || json.success === false) {
-      const msg = json?.error?.message || `Request failed (${resp.status})`;
-      throw new Error(msg);
-    }
-    return json.data as T;
-  } finally {
-    _inFlightCount = Math.max(0, _inFlightCount - 1);
+
+  const runner = (async () => {
+    _inFlightCount += 1;
     _notifyLoading();
+    try {
+      const resp = await fetch(`${API_BASE}${path}`, { ...init, headers, credentials: "include" });
+      const json = await resp.json().catch(() => ({}));
+      if (resp.status === 401 && typeof window !== "undefined" && !path.startsWith("/auth/login")) {
+        clearAuth();
+        window.location.replace("/login");
+        throw new Error("Session expired. Please sign in again.");
+      }
+      if (!resp.ok || json.success === false) {
+        const msg = json?.error?.message || `Request failed (${resp.status})`;
+        throw new Error(msg);
+      }
+      if (isGet) {
+        _getCache.set(cacheKey, { data: json.data, timestamp: Date.now() });
+      } else {
+        // Invalidate GET cache after any mutation so fresh server state is always reflected
+        _getCache.clear();
+      }
+      return json.data as T;
+    } finally {
+      _inFlightCount = Math.max(0, _inFlightCount - 1);
+      _notifyLoading();
+      if (isGet) {
+        _inFlightGets.delete(cacheKey);
+      }
+    }
+  })();
+
+  if (isGet) {
+    _inFlightGets.set(cacheKey, runner);
   }
+  return runner;
 }
 
 export function formatINR(value: number | null | undefined): string {

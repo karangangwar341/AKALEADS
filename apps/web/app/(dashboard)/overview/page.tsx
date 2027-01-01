@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
 import {
   Briefcase,
   CheckSquare,
@@ -14,24 +14,23 @@ import { apiFetch, formatINR, formatLabel } from "@/lib/api";
 import { KPICard, PageHeader, StatusBadge } from "@/components/ui/status-badge";
 
 export default function OverviewPage() {
-  const [data, setData] = useState<any>(null);
-  const [approvals, setApprovals] = useState<any[]>([]);
-  const [runs, setRuns] = useState<any[]>([]);
-  const [error, setError] = useState("");
+  const overviewQuery = useQuery({
+    queryKey: ["overview"],
+    queryFn: () => apiFetch("/analytics/overview"),
+  });
+  const approvalsQuery = useQuery({
+    queryKey: ["approvals", "pending"],
+    queryFn: () => apiFetch<any[]>("/approvals?status=pending"),
+  });
+  const runsQuery = useQuery({
+    queryKey: ["agents", "runs"],
+    queryFn: () => apiFetch<any[]>("/agents/runs"),
+  });
 
-  useEffect(() => {
-    Promise.all([
-      apiFetch("/analytics/overview"),
-      apiFetch("/approvals?status=pending"),
-      apiFetch("/agents/runs"),
-    ])
-      .then(([ov, ap, rn]) => {
-        setData(ov);
-        setApprovals(ap.slice(0, 5));
-        setRuns(rn.slice(0, 5));
-      })
-      .catch((e) => setError(e.message));
-  }, []);
+  const data = overviewQuery.data;
+  const approvals = (approvalsQuery.data || []).slice(0, 5);
+  const runs = (runsQuery.data || []).slice(0, 5);
+  const error = overviewQuery.error ? (overviewQuery.error as Error).message : "";
 
   if (error) return <div className="erp-card p-5 text-sm text-rose-600">{error}</div>;
   if (!data) {

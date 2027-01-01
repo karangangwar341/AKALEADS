@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pause, Pencil, Play, Plus } from "lucide-react";
 import { apiFetch, formatINR, formatLabel } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
@@ -16,8 +17,11 @@ const EMPTY_FORM = {
 };
 
 export default function CampaignsPage() {
-  const [campaigns, setCampaigns] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
+  const { data: campaigns = [], isLoading: loading } = useQuery({
+    queryKey: ["campaigns"],
+    queryFn: () => apiFetch<any[]>("/campaigns"),
+  });
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -25,14 +29,8 @@ export default function CampaignsPage() {
   const [form, setForm] = useState(EMPTY_FORM);
 
   const load = async () => {
-    try {
-      const data = await apiFetch<any[]>("/campaigns");
-      setCampaigns(data);
-    } finally {
-      setLoading(false);
-    }
+    await queryClient.invalidateQueries({ queryKey: ["campaigns"] });
   };
-  useEffect(() => { load().catch(() => {}); }, []);
 
   const openNew = () => {
     setEditingId(null);

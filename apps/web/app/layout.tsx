@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Outfit } from "next/font/google";
+import { QueryProvider } from "@/components/providers/query-provider";
 import "./globals.css";
 
 const outfit = Outfit({
@@ -35,7 +36,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" className={`${outfit.variable} h-full antialiased`} suppressHydrationWarning>
       <body className="font-sans min-h-screen bg-surface text-foreground overflow-x-hidden grain">
-        {children}
+        <QueryProvider>{children}</QueryProvider>
       </body>
     </html>
   );

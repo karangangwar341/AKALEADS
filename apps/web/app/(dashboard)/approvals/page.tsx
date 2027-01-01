@@ -1,31 +1,28 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Send, X } from "lucide-react";
 import { apiFetch, formatLabel } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 
 export default function ApprovalsPage() {
-  const [items, setItems] = useState<any[]>([]);
+  const queryClient = useQueryClient();
+  const { data: items = [], isLoading: loading } = useQuery({
+    queryKey: ["approvals"],
+    queryFn: () => apiFetch<any[]>("/approvals"),
+  });
   const [selected, setSelected] = useState<any | null>(null);
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [note, setNote] = useState("");
   const [msg, setMsg] = useState("");
-  const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<"" | "approve" | "reject" | "send">("");
   const [dispatchedIds, setDispatchedIds] = useState<string[]>([]);
 
   const load = async () => {
-    try {
-      const data = await apiFetch<any[]>("/approvals");
-      setItems(data);
-      if (data.length > 0 && !selected) {
-        pick(data[0]);
-      }
-    } finally {
-      setLoading(false);
-    }
+    await queryClient.invalidateQueries({ queryKey: ["approvals"] });
+    await queryClient.invalidateQueries({ queryKey: ["overview"] });
   };
 
   const pick = (item: any) => {
@@ -35,7 +32,11 @@ export default function ApprovalsPage() {
     setNote("");
   };
 
-  useEffect(() => { load().catch(() => {}); }, []);
+  useEffect(() => {
+    if (items.length > 0 && !selected) {
+      pick(items[0]);
+    }
+  }, [items, selected]);
 
   const handleApprove = async () => {
     if (!selected || busyAction) return;
