@@ -1126,6 +1126,8 @@ def run_lead_research(lead_id: UUID, db: Session = Depends(get_db), user: User =
                 "evidence": f.evidence or {},
             })
 
+    from ai.services.company_profile import load_company_profile
+
     deep = run_deep_research(
         gateway=gw,
         business_name=lead.business_name,
@@ -1141,6 +1143,7 @@ def run_lead_research(lead_id: UUID, db: Session = Depends(get_db), user: User =
         recommended_service=(latest_audit.recommended_service if latest_audit else "") or "Website & Custom Software Development",
         findings=audit_findings_data,
         fetch_web_signals=settings.search_enable_ddgs,
+        company_profile=load_company_profile(db),
     )
     report = deep["report"]
 

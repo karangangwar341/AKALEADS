@@ -96,7 +96,7 @@ def update_workspace_settings(
 
 class CompanyProfileScanPayload(BaseModel):
     website_url: str = Field(min_length=4, max_length=300)
-    max_subpages: int = Field(default=5, ge=1, le=8)
+    max_subpages: int = Field(default=10, ge=1, le=12)
 
 
 @router.get("/settings/company-profile")
