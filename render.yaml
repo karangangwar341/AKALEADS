@@ -21,7 +21,7 @@ services:
       - key: AUTO_SEED
         value: "false"
       - key: CORS_ORIGINS
-        value: https://admin.akainnovations.com
+        value: https://admin.akainnovations.com,https://aka-growth-engine.vercel.app
       - key: AUTH_COOKIE_NAME
         value: aka_access_token
       - key: AUTH_COOKIE_SECURE
