@@ -127,6 +127,7 @@ export default function DiscoveryPage() {
             <option value="orthopedics">Orthopedics</option>
             <option value="ophthalmology">Ophthalmology</option>
             <option value="cardiology">Cardiology</option>
+            <option value="pharmacy">Pharmacy / Medical Store</option>
           </select>
         </div>
         <div>

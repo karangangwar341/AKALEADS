@@ -29,6 +29,7 @@ KNOWN_SPECIALTIES = {
     "pediatrics": ["pediatric", "child clinic"],
     "gynecology": ["gynecolog", "ivf", "fertility", "maternity"],
     "diagnostics": ["diagnostic", "pathology", "lab"],
+    "pharmacy": ["pharmacy", "pharmacies", "medical store", "medical shop", "chemist", "drug store", "drugstore", "apothecary"],
 }
 
 
@@ -79,7 +80,10 @@ def _synthesize_deterministic(state: MarketResearchState) -> MarketResearchPlan:
     queries = []
     for c in cities[:2]:
         for s in specs[:2]:
-            queries.append(f"{s.replace('_', ' ')} clinic in {c}")
+            if s == "pharmacy":
+                queries.append(f"pharmacy medical store in {c}")
+            else:
+                queries.append(f"{s.replace('_', ' ')} clinic in {c}")
     return MarketResearchPlan(
         target_market="Healthcare clinics and specialist doctors in India",
         cities=cities,

@@ -41,8 +41,13 @@ def _parse_overpass_elements(
         state = tags.get("addr:state") or ""
         street_parts = [tags.get("addr:housenumber", ""), tags.get("addr:street", ""), tags.get("addr:suburb", "")]
         address = ", ".join(p for p in street_parts if p) or tags.get("addr:full") or city
-        amenity = str(tags.get("amenity") or tags.get("healthcare") or "clinic").lower()
-        btype = "hospital" if "hospital" in amenity else "clinic"
+        amenity = str(tags.get("amenity") or tags.get("healthcare") or tags.get("shop") or "clinic").lower()
+        if "pharmacy" in amenity or "chemist" in amenity:
+            btype = "pharmacy"
+        elif "hospital" in amenity:
+            btype = "hospital"
+        else:
+            btype = "clinic"
         osm_type = el.get("type", "node")
 
         rec = BusinessRecord(
@@ -111,7 +116,14 @@ class OpenStreetMapProvider:
                     south, north, west, east = lat - 0.2, lat + 0.2, lon - 0.2, lon + 0.2
 
                 spec_lower = specialty.lower()
-                if "dental" in spec_lower:
+                if any(k in spec_lower for k in ("pharmacy", "medical", "chemist", "drug")):
+                    selectors = (
+                        f'node["amenity"="pharmacy"]({south},{west},{north},{east});'
+                        f'way["amenity"="pharmacy"]({south},{west},{north},{east});'
+                        f'node["healthcare"="pharmacy"]({south},{west},{north},{east});'
+                        f'node["shop"="chemist"]({south},{west},{north},{east});'
+                    )
+                elif "dental" in spec_lower:
                     selectors = (
                         f'node["amenity"="dentist"]({south},{west},{north},{east});'
                         f'way["amenity"="dentist"]({south},{west},{north},{east});'
