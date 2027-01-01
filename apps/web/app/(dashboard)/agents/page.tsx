@@ -1,15 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Plus } from "lucide-react";
 import { apiFetch, formatINR, formatLabel } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 import { CustomSelect } from "@/components/ui/custom-select";
+import { LangGraphLiveCanvas } from "@/components/agents/langgraph-live-canvas";
 
 export default function AgentsPage() {
   const [runs, setRuns] = useState<any[]>([]);
   const [prompts, setPrompts] = useState<any[]>([]);
   const [graph, setGraph] = useState<any | null>(null);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [livePolling, setLivePolling] = useState(true);
+  const [lastUpdated, setLastUpdated] = useState("");
   const [showNew, setShowNew] = useState(false);
   const [notice, setNotice] = useState("");
   const [form, setForm] = useState({
@@ -20,16 +24,33 @@ export default function AgentsPage() {
     description: "",
   });
 
-  const load = () =>
-    Promise.all([
-      apiFetch<any[]>("/agents/runs"),
-      apiFetch<any[]>("/agents/prompts"),
-      apiFetch<any>("/agents/graph"),
+  const load = useCallback((bypassCache = false) => {
+    const opts = bypassCache ? { cache: "no-store" as RequestCache } : {};
+    return Promise.all([
+      apiFetch<any[]>("/agents/runs", opts),
+      apiFetch<any[]>("/agents/prompts", opts),
+      apiFetch<any>("/agents/graph", opts),
     ])
-      .then(([r, p, g]) => { setRuns(r); setPrompts(p); setGraph(g); })
+      .then(([r, p, g]) => {
+        setRuns(r);
+        setPrompts(p);
+        setGraph(g);
+        setLastUpdated(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+      })
       .catch(() => {});
+  }, []);
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load(false);
+  }, [load]);
+
+  useEffect(() => {
+    if (!livePolling) return;
+    const id = window.setInterval(() => {
+      load(true);
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [livePolling, load]);
 
   const createDraft = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -39,7 +60,7 @@ export default function AgentsPage() {
       setShowNew(false);
       setForm({ agent_name: "personalization", version: "v1.2", system_prompt: "", model_preference: "local", description: "" });
       setNotice("Draft prompt saved. Review before publishing.");
-      await load();
+      await load(true);
     } catch (err: any) {
       setNotice(err.message);
     }
@@ -50,7 +71,7 @@ export default function AgentsPage() {
     try {
       const res = await apiFetch<any>(`/agents/prompts/${id}/publish`, { method: "POST" });
       setNotice(`Published ${res.agent_name} ${res.version}. Previous version archived.`);
-      await load();
+      await load(true);
     } catch (err: any) {
       setNotice(err.message);
     }
@@ -60,7 +81,7 @@ export default function AgentsPage() {
     <div>
       <PageHeader
         title="AI Studio"
-        description="Inspect controlled prompt versions, workflow executions, node timings, and token usage."
+        description="Live LangGraph agent topology, real tool integrations, node execution traces, and controlled prompt versions."
         actions={
           <button onClick={() => setShowNew(!showNew)} className="btn-primary">
             <Plus className="h-4 w-4" /> New Draft Prompt
@@ -71,44 +92,16 @@ export default function AgentsPage() {
       {notice && <div className="mb-4 rounded-md bg-brand-50 border border-teal-200 px-3 py-2 text-xs text-brand-800">{notice}</div>}
 
       {graph && (
-        <div className="card p-4 mb-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900">LangGraph Runtime Topology</h2>
-              <p className="text-xs text-slate-500">
-                Engine: <span className="font-mono text-slate-700">{graph.engine}</span> · Checkpointer:{" "}
-                <span className="font-mono text-emerald-700">{graph.checkpointer}</span> ·{" "}
-                {(graph.nodes || []).length} nodes, {(graph.edges || []).length} edges
-              </p>
-            </div>
-            <StatusBadge value="active" />
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {(graph.nodes || [])
-              .filter((n: string) => !n.startsWith("__"))
-              .map((n: string) => (
-                <span key={n} className="text-[11px] font-mono bg-slate-100 text-slate-700 border border-slate-200 px-2 py-0.5 rounded">
-                  {n}
-                </span>
-              ))}
-          </div>
-          {(graph.subgraphs || []).map((sg: any) => (
-            <div key={sg.graph_name} className="mt-3 pt-3 border-t border-slate-100">
-              <div className="text-xs font-semibold text-slate-700 mb-1.5">
-                {formatLabel(sg.graph_name)} ({(sg.nodes || []).length} nodes, {(sg.edges || []).length} edges)
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {(sg.nodes || [])
-                  .filter((n: string) => !n.startsWith("__"))
-                  .map((n: string) => (
-                    <span key={n} className="text-[11px] font-mono bg-brand-50 text-brand-800 border border-teal-200 px-2 py-0.5 rounded">
-                      {n}
-                    </span>
-                  ))}
-              </div>
-            </div>
-          ))}
-        </div>
+        <LangGraphLiveCanvas
+          graph={graph}
+          runs={runs}
+          selectedRunId={selectedRunId}
+          onSelectRun={setSelectedRunId}
+          livePolling={livePolling}
+          onTogglePolling={() => setLivePolling((v) => !v)}
+          onRefresh={() => load(true)}
+          lastUpdated={lastUpdated}
+        />
       )}
 
       {showNew && (
@@ -147,25 +140,38 @@ export default function AgentsPage() {
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-5">
-        {runs.map((r) => (
-          <div key={r.id} className="card p-4">
-            <div className="flex items-start justify-between gap-2 mb-3">
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900">{formatLabel(r.workflow_name)}</h2>
-                <p className="text-xs text-slate-500">Model: {r.model_used} · Tokens: {r.total_tokens} · Cost: {formatINR(r.estimated_cost_inr)}</p>
-              </div>
-              <StatusBadge value={r.status} />
-            </div>
-            <div className="space-y-1.5 border-t border-slate-100 pt-2.5">
-              {(r.steps || []).map((s: any) => (
-                <div key={s.id} className="flex items-center justify-between text-xs">
-                  <span className="font-mono text-slate-700">{s.node_name}</span>
-                  <span className="text-slate-500 tabular-nums">{s.execution_time_ms} ms</span>
+        {runs.map((r) => {
+          const isSelected = selectedRunId === r.id;
+          return (
+            <button
+              key={r.id}
+              type="button"
+              onClick={() => setSelectedRunId(r.id)}
+              className={`card p-4 text-left transition-all hover:border-emerald-400/60 ${
+                isSelected ? "ring-2 ring-emerald-500/40 border-emerald-500/50" : ""
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2 mb-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    {r.lead_name ? `${r.lead_name} — ` : ""}
+                    {formatLabel(r.workflow_name)}
+                  </h2>
+                  <p className="text-xs text-slate-500">Model: {r.model_used} · Tokens: {r.total_tokens} · Cost: {formatINR(r.estimated_cost_inr)}</p>
                 </div>
-              ))}
-            </div>
-          </div>
-        ))}
+                <StatusBadge value={r.status} />
+              </div>
+              <div className="space-y-1.5 border-t border-slate-100 pt-2.5">
+                {(r.steps || []).map((s: any) => (
+                  <div key={s.id} className="flex items-center justify-between text-xs">
+                    <span className="font-mono text-slate-700">{s.node_name}</span>
+                    <span className="text-slate-500 tabular-nums">{s.execution_time_ms} ms</span>
+                  </div>
+                ))}
+              </div>
+            </button>
+          );
+        })}
       </div>
 
       <div className="card overflow-x-auto">

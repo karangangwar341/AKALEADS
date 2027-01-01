@@ -139,12 +139,20 @@ def analytics_costs(db: Session = Depends(get_db), _: User = Depends(get_current
 @router.get("/agents/runs")
 def list_agent_runs(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     runs = db.scalars(select(AgentRun).order_by(AgentRun.created_at.desc()).limit(50)).all()
+    lead_ids = {r.lead_id for r in runs if r.lead_id}
+    lead_names = (
+        {l.id: l.business_name for l in db.scalars(select(Lead).where(Lead.id.in_(lead_ids))).all()}
+        if lead_ids
+        else {}
+    )
     items = []
     for r in runs:
         steps = db.scalars(select(AgentStep).where(AgentStep.run_id == r.id).order_by(AgentStep.started_at.asc())).all()
         items.append({
             "id": str(r.id),
             "workflow_name": r.workflow_name,
+            "lead_id": str(r.lead_id) if r.lead_id else None,
+            "lead_name": lead_names.get(r.lead_id) if r.lead_id else None,
             "status": r.status,
             "current_node": r.current_node,
             "model_used": r.model_used,
@@ -157,8 +165,16 @@ def list_agent_runs(db: Session = Depends(get_db), _: User = Depends(get_current
             "completed_at": r.completed_at.isoformat() if r.completed_at else None,
             "steps": [
                 {
-                    "id": str(s.id), "node_name": s.node_name, "status": s.status,
-                    "execution_time_ms": s.execution_time_ms, "token_usage": s.token_usage,
+                    "id": str(s.id),
+                    "node_name": s.node_name,
+                    "status": s.status,
+                    "execution_time_ms": s.execution_time_ms,
+                    "token_usage": s.token_usage,
+                    "input_summary": s.input_summary,
+                    "output_summary": s.output_summary,
+                    "error_message": s.error_message,
+                    "started_at": s.started_at.isoformat() if s.started_at else None,
+                    "completed_at": s.completed_at.isoformat() if s.completed_at else None,
                 }
                 for s in steps
             ],
@@ -252,12 +268,184 @@ class MarketResearchRequest(BaseModel):
     default_city: str = "Lucknow"
 
 
+_NODE_METADATA: dict[str, dict] = {
+    # Prospect Intelligence Pipeline
+    "validate_url_ssrf": {
+        "label": "SSRF URL Guard",
+        "agent": "Security Guardrail",
+        "role": "Blocks private IPs, localhost, and unsafe redirects before crawling.",
+        "kind": "guard",
+        "tools": ["ssrf_validator", "ddgs"],
+    },
+    "crawl_and_audit_website": {
+        "label": "Website Auditor",
+        "agent": "Agent 3 · Auditor",
+        "role": "Fetches HTML (or Crawl4AI on WAF/SPA), runs Lighthouse, detects placeholders, extracts emails.",
+        "kind": "tool",
+        "tools": ["httpx", "crawl4ai", "pagespeed"],
+    },
+    "reuse_existing_audit": {
+        "label": "Reuse Cached Audit",
+        "agent": "Audit Cache",
+        "role": "Reuses a completed audit already stored in PostgreSQL without re-crawling.",
+        "kind": "tool",
+        "tools": ["postgres"],
+    },
+    "calculate_opportunity_score": {
+        "label": "Opportunity Scorer",
+        "agent": "Agent 4 · Scoring",
+        "role": "Weighted deterministic score across industry fit, website gaps, contact quality, and city.",
+        "kind": "tool",
+        "tools": ["scoring_engine"],
+    },
+    "summarize_research": {
+        "label": "Research Intelligence",
+        "agent": "Agent 3/5 · Analyst",
+        "role": "Synthesizes audit evidence and public web signals into a structured profile.",
+        "kind": "agent",
+        "tools": ["openai", "ddgs"],
+    },
+    "draft_evidence_outreach": {
+        "label": "Outreach Personalizer",
+        "agent": "Agent 5 · Personalization",
+        "role": "Drafts concise, evidence-grounded B2B email with mandatory unsubscribe notice.",
+        "kind": "agent",
+        "tools": ["openai"],
+    },
+    "check_approval_eligibility": {
+        "label": "Policy & Suppression",
+        "agent": "OutboundPolicyService",
+        "role": "Checks opt-out suppression list, valid email, and approval policy rules.",
+        "kind": "guard",
+        "tools": ["suppression_list", "postgres"],
+    },
+    "create_approval_record": {
+        "label": "Queue Approval",
+        "agent": "Approval Service",
+        "role": "Stores immutable content-hashed message version inside Approvals.",
+        "kind": "tool",
+        "tools": ["postgres"],
+    },
+    "human_approval_gate": {
+        "label": "Human Approval Gate",
+        "agent": "LangGraph interrupt()",
+        "role": "Pauses workflow persistently in Neon PostgresSaver until a human approves/rejects.",
+        "kind": "gate",
+        "tools": ["postgres_checkpointer"],
+    },
+    "finalize_after_review": {
+        "label": "Post-Review Finalize",
+        "agent": "Outreach Manager",
+        "role": "Marks lead approved/rejected and emits domain event for permitted delivery.",
+        "kind": "agent",
+        "tools": ["resend", "postgres"],
+    },
+    "complete_without_approval": {
+        "label": "Complete (No Queue)",
+        "agent": "Pipeline Controller",
+        "role": "Finishes research/audit cleanly when contact is suppressed or missing email.",
+        "kind": "guard",
+        "tools": ["postgres"],
+    },
+    # Discovery Orchestrator Subgraph
+    "plan_icp": {
+        "label": "Market Researcher",
+        "agent": "Agent 1 · ICP Planner",
+        "role": "Converts plain-language goals into target cities, categories, and search queries.",
+        "kind": "agent",
+        "tools": ["openai"],
+    },
+    "run_selected_providers": {
+        "label": "Multi-Provider Search",
+        "agent": "Agent 2 · Discovery",
+        "role": "Fans across active business providers (Exa, Apify, Google Places, Overpass).",
+        "kind": "tool",
+        "tools": ["exa", "apify", "openstreetmap"],
+    },
+    "check_coverage": {
+        "label": "Coverage Gate",
+        "agent": "Discovery Router",
+        "role": "Checks if unique results meet minimum threshold or need web search fallback.",
+        "kind": "guard",
+        "tools": ["dedupe_engine"],
+    },
+    "fallback_ddgs_search": {
+        "label": "DuckDuckGo Fallback",
+        "agent": "Fallback Search",
+        "role": "Runs free ddgs web discovery when primary providers return sparse results.",
+        "kind": "tool",
+        "tools": ["ddgs"],
+    },
+    "dedupe_and_rank": {
+        "label": "Dedupe & Rank",
+        "agent": "Normalization Engine",
+        "role": "Merges duplicates by domain/name/phone and prioritizes leads with websites/emails.",
+        "kind": "tool",
+        "tools": ["postgres"],
+    },
+}
+
+
 @router.get("/agents/graph")
-def get_agent_graph_info(_: User = Depends(get_current_user)):
-    """Return live compiled LangGraph topologies (prospect pipeline + discovery orchestrator)."""
+def get_agent_graph_info(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    """Return live compiled LangGraph topologies, connected tool status, and real DB step metrics."""
+    settings = get_settings()
     prospect = get_prospect_graph_topology()
     discovery = get_discovery_graph_topology()
     prospect["subgraphs"] = [discovery]
+
+    # Live real step metrics aggregated straight from PostgreSQL
+    rows = db.execute(
+        select(
+            AgentStep.node_name,
+            func.count(AgentStep.id),
+            func.avg(AgentStep.execution_time_ms),
+            func.max(AgentStep.started_at),
+        ).group_by(AgentStep.node_name)
+    ).all()
+    recent_metrics: dict[str, dict] = {}
+    for node_name, cnt, avg_ms, last_at in rows:
+        latest_step = db.scalars(
+            select(AgentStep)
+            .where(AgentStep.node_name == node_name)
+            .order_by(AgentStep.started_at.desc())
+            .limit(1)
+        ).first()
+        recent_metrics[node_name] = {
+            "runs_count": int(cnt or 0),
+            "avg_ms": int(round(avg_ms or 0)),
+            "last_status": latest_step.status if latest_step else "idle",
+            "last_run_at": last_at.isoformat() if last_at else None,
+        }
+
+    active_runs_count = db.scalar(
+        select(func.count(AgentRun.id)).where(AgentRun.status == "running")
+    ) or 0
+    waiting_runs_count = db.scalar(
+        select(func.count(AgentRun.id)).where(AgentRun.status == "waiting_approval")
+    ) or 0
+    total_runs_count = db.scalar(select(func.count(AgentRun.id))) or 0
+
+    live_tools = [
+        {"id": "openai", "label": f"OpenAI ({settings.openai_model})", "category": "LLM", "status": "live" if settings.openai_api_key else "off"},
+        {"id": "crawl4ai", "label": "Crawl4AI + Chromium", "category": "Browser", "status": "live" if (settings.crawl_use_browser_fallback and is_crawl4ai_available()) else "actions_only"},
+        {"id": "pagespeed", "label": "Google Lighthouse (PSI)", "category": "Audit", "status": "live" if settings.pagespeed_api_key else "off"},
+        {"id": "exa", "label": "Exa Semantic Search", "category": "Discovery", "status": "live" if settings.exa_api_key else "off"},
+        {"id": "apify", "label": "Apify Google Maps", "category": "Discovery", "status": "live" if settings.apify_api_key else "off"},
+        {"id": "openstreetmap", "label": "OpenStreetMap Overpass", "category": "Discovery", "status": "live"},
+        {"id": "ddgs", "label": "DuckDuckGo (ddgs)", "category": "Search", "status": "live" if (settings.search_enable_ddgs and is_ddgs_available()) else "off"},
+        {"id": "resend", "label": "Resend Email + Svix", "category": "Email", "status": "live" if settings.resend_api_key else "off"},
+        {"id": "postgres_checkpointer", "label": f"Checkpointer ({prospect.get('checkpointer', 'memory')})", "category": "State", "status": "live"},
+    ]
+
+    prospect["node_metadata"] = _NODE_METADATA
+    prospect["recent_metrics"] = recent_metrics
+    prospect["live_tools"] = live_tools
+    prospect["summary_counts"] = {
+        "total_runs": int(total_runs_count),
+        "running": int(active_runs_count),
+        "waiting_approval": int(waiting_runs_count),
+    }
     return success_response(prospect)
 
 
