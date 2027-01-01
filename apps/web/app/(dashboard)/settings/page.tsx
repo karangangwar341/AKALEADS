@@ -5,6 +5,7 @@ import { Play } from "lucide-react";
 import { apiFetch, formatLabel } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 import { CustomSelect } from "@/components/ui/custom-select";
+import { CompanyBrainCard } from "@/components/settings/company-brain-card";
 
 export default function SettingsPage() {
   const [providers, setProviders] = useState<any[]>([]);
@@ -169,6 +170,8 @@ export default function SettingsPage() {
       />
 
       {cycleMsg && <div className="rounded-md bg-brand-50 border border-teal-200 px-3 py-2 text-xs text-brand-800">{cycleMsg}</div>}
+
+      <CompanyBrainCard />
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
         {providers.map((p) => (

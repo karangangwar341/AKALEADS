@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ExternalLink, MessageCircle, Send, X } from "lucide-react";
+import { Check, ExternalLink, MessageCircle, Send, Sparkles, X } from "lucide-react";
 import { apiFetch, formatLabel } from "@/lib/api";
 import { buildDefaultWhatsAppIntro, buildWhatsAppUrl } from "@/lib/whatsapp";
 import { EMAIL_TEMPLATE_PRESETS, applyTemplate } from "@/lib/templates";
@@ -25,10 +25,31 @@ export default function ApprovalsPage() {
   const [body, setBody] = useState("");
   const [note, setNote] = useState("");
   const [msg, setMsg] = useState<BannerMessage | null>(null);
-  const [busyAction, setBusyAction] = useState<"" | "approve" | "reject" | "send" | "bulk">("");
+  const [busyAction, setBusyAction] = useState<"" | "approve" | "reject" | "send" | "bulk" | "redraft">("");
   const [dispatchedIds, setDispatchedIds] = useState<string[]>([]);
   const [confirmReject, setConfirmReject] = useState<null | "single" | "bulk">(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
+
+  const handleRedraft = async () => {
+    if (!selected || selected.status !== "pending" || busyAction) return;
+    setMsg(null);
+    setBusyAction("redraft");
+    try {
+      const res = await apiFetch<any>(`/approvals/${selected.id}/redraft`, { method: "POST" });
+      setSelected(res);
+      setSubject(res.subject);
+      setBody(res.body);
+      setMsg({
+        tone: "success",
+        text: `Re-drafted via ${res.model_used || "AI agent"}${res.matched_offering ? ` · Matched: ${res.matched_offering}` : ""}.`,
+      });
+      await load();
+    } catch (e: any) {
+      setMsg({ tone: "error", text: e.message || "Could not re-draft message." });
+    } finally {
+      setBusyAction("");
+    }
+  };
 
   const load = useCallback(async () => {
     await queryClient.invalidateQueries({ queryKey: ["approvals"] });
@@ -342,8 +363,13 @@ export default function ApprovalsPage() {
                   <span>LH Perf: <strong className="tabular-nums text-slate-900">{selected.lighthouse_perf ?? "—"}</strong></span>
                   <span>Mobile LCP: <strong className="tabular-nums text-slate-900">{selected.lcp_ms != null ? `${(selected.lcp_ms / 1000).toFixed(2)}s` : "—"}</strong></span>
                   {selected.is_placeholder && (
-                    <span className="rounded bg-rose-500/15 border border-rose-500/30 text-rose-600 px-1.5 py-0.5 font-semibold text-[10px]">
+                    <span className="rounded bg-rose-500/15 border border-rose-500/30 text-rose-600 px-1.5 py-0.5 font-semibold text-[11px]">
                       Placeholder Site
+                    </span>
+                  )}
+                  {selected.matched_offering && (
+                    <span className="rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-700 px-2 py-0.5 font-semibold text-[11px]">
+                      Pitch: {selected.matched_offering}
                     </span>
                   )}
                 </div>
@@ -382,19 +408,32 @@ export default function ApprovalsPage() {
 
               {selected.status === "pending" && (
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="label mb-0">Apply Industry Template (optional)</label>
-                  <CustomSelect
-                    compact
-                    className="w-full sm:w-72"
-                    value={templateId}
-                    onChange={handleApplyTemplate}
-                    placeholder="Choose template preset…"
-                    options={EMAIL_TEMPLATE_PRESETS.map((t) => ({
-                      value: t.id,
-                      label: t.label,
-                      sublabel: t.industry,
-                    }))}
-                  />
+                  <button
+                    type="button"
+                    onClick={handleRedraft}
+                    disabled={!!busyAction}
+                    className="btn-secondary text-xs py-1.5 px-3 min-h-[36px]"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                    {busyAction === "redraft" ? "Re-drafting with Agent…" : "Re-draft with AI Agent"}
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="appr-template" className="label mb-0 sr-only">Apply Industry Template</label>
+                    <CustomSelect
+                      id="appr-template"
+                      compact
+                      ariaLabel="Apply industry template"
+                      className="w-full sm:w-64"
+                      value={templateId}
+                      onChange={handleApplyTemplate}
+                      placeholder="Template preset…"
+                      options={EMAIL_TEMPLATE_PRESETS.map((t) => ({
+                        value: t.id,
+                        label: t.label,
+                        sublabel: t.industry,
+                      }))}
+                    />
+                  </div>
                 </div>
               )}
 

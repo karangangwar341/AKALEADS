@@ -17,10 +17,15 @@ from database.models import (
     AgentRun,
     Approval,
     ApprovalEvent,
+    AuditFinding,
     AuditLog,
+    Campaign,
     Conversation,
     Lead,
     Message,
+    ProviderAccount,
+    ProviderUsage,
+    ResearchRun,
     SuppressionEntry,
     User,
     WebsiteAudit,
@@ -60,6 +65,10 @@ def _serialize_approval(a: Approval, db: Session) -> dict:
     psi = meta.get("pagespeed") or {}
     events = db.scalars(select(ApprovalEvent).where(ApprovalEvent.approval_id == a.id).order_by(ApprovalEvent.created_at.desc())).all()
     msg = db.scalars(select(Message).where(Message.approval_id == a.id).order_by(Message.created_at.desc())).first()
+    matched_entry = next(
+        (ev.get("finding", "") for ev in (a.evidence_summary or []) if isinstance(ev, dict) and ev.get("category") == "matched_offering"),
+        "",
+    )
     return {
         "id": str(a.id),
         "lead_id": str(a.lead_id),
@@ -74,6 +83,7 @@ def _serialize_approval(a: Approval, db: Session) -> dict:
         "lcp_ms": psi.get("lcp_ms"),
         "is_placeholder": bool(meta.get("is_placeholder")),
         "recommended_service": latest_audit.recommended_service if latest_audit else "",
+        "matched_offering": matched_entry,
         "campaign_id": str(a.campaign_id) if a.campaign_id else None,
         "recipient_email": a.recipient_email,
         "subject": a.subject,
@@ -305,3 +315,152 @@ def reject_message(
     if resume_info is not None:
         result["langgraph_resume"] = resume_info
     return success_response(result)
+
+
+@router.post("/approvals/{approval_id}/redraft")
+def redraft_approval(
+    approval_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "owner", "reviewer", "sales")),
+):
+    """Re-generate a pending outreach draft using the latest stored Company Profile, audit findings, and research."""
+    from ai.model_gateway.gateway import ModelGateway
+    from ai.services.company_profile import load_company_profile, match_best_offering
+    from ai.services.personalization import generate_outreach_draft
+
+    appr = db.get(Approval, approval_id)
+    if not appr:
+        raise NotFoundError("Approval", str(approval_id))
+    if appr.status != ApprovalStatus.PENDING.value:
+        raise ConflictError(f"Only pending approvals can be re-drafted (current status: '{appr.status}')")
+    lead = db.get(Lead, appr.lead_id)
+    if not lead:
+        raise NotFoundError("Lead", str(appr.lead_id))
+
+    company_profile = load_company_profile(db)
+    ws_row = db.scalar(select(ProviderAccount).where(ProviderAccount.provider_name == "workspace_config"))
+    ws_cfg = (ws_row.config_summary or {}) if ws_row else {}
+    latest_audit = db.scalars(
+        select(WebsiteAudit).where(WebsiteAudit.lead_id == lead.id).order_by(WebsiteAudit.created_at.desc())
+    ).first()
+    findings: list[dict] = []
+    audit_metrics: dict = {}
+    if latest_audit:
+        meta = latest_audit.page_metadata or {}
+        psi = meta.get("pagespeed") or {}
+        audit_metrics = {
+            "overall_score": latest_audit.overall_score,
+            "performance_score": psi.get("performance_score"),
+            "lcp_ms": psi.get("lcp_ms"),
+            "has_ssl": latest_audit.has_ssl,
+            "is_placeholder": bool(meta.get("is_placeholder")),
+            "pages_crawled": latest_audit.pages_crawled,
+        }
+        db_findings = db.scalars(select(AuditFinding).where(AuditFinding.audit_id == latest_audit.id)).all()
+        findings = [
+            {
+                "category": f.category,
+                "severity": f.severity,
+                "title": f.title,
+                "description": f.description,
+                "page_url": f.page_url,
+                "evidence": f.evidence or {},
+            }
+            for f in db_findings
+        ]
+
+    latest_research = db.scalars(
+        select(ResearchRun).where(ResearchRun.lead_id == lead.id).order_by(ResearchRun.created_at.desc())
+    ).first()
+    camp = db.get(Campaign, appr.campaign_id) if appr.campaign_id else None
+    camp_offering = (camp.service_offering if camp else "") or (latest_audit.recommended_service if latest_audit else "Website & Custom Software Development")
+    campaign_context = f"{camp.name}: {camp.description}".strip(": ") if camp else ""
+
+    matched = match_best_offering(
+        company_profile,
+        business_name=lead.business_name,
+        specialty=lead.specialty,
+        campaign_service_offering=camp_offering,
+        audit_findings=findings,
+    )
+
+    settings = get_settings()
+    gw = ModelGateway(
+        default_provider=settings.default_ai_provider,
+        api_keys={
+            "openai": settings.openai_api_key,
+            "gemini": settings.gemini_api_key,
+            "groq": settings.groq_api_key,
+            "openrouter": settings.openrouter_api_key,
+        },
+        openai_model=settings.openai_model,
+    )
+    res = gw.draft_outreach(
+        business_name=lead.business_name,
+        specialty=lead.specialty,
+        city=lead.city,
+        service_offering=camp_offering,
+        audit_findings=findings,
+        has_website=bool(lead.website_url),
+        audit_metrics=audit_metrics,
+        company_profile=company_profile,
+        matched_offering=matched,
+        research_summary=latest_research.summary if latest_research else "",
+        campaign_context=campaign_context,
+        sender_name=ws_cfg.get("sender_name", ""),
+        email_signature=ws_cfg.get("email_signature", ""),
+        booking_url=ws_cfg.get("booking_url", ""),
+    )
+    draft = res.structured or generate_outreach_draft(
+        business_name=lead.business_name,
+        specialty=lead.specialty,
+        city=lead.city,
+        service_offering=camp_offering,
+        audit_findings=findings,
+        has_website=bool(lead.website_url),
+        audit_metrics=audit_metrics,
+        company_profile=company_profile,
+        matched_offering=matched,
+        research_summary=latest_research.summary if latest_research else "",
+        sender_name=ws_cfg.get("sender_name", ""),
+        email_signature=ws_cfg.get("email_signature", ""),
+        booking_url=ws_cfg.get("booking_url", ""),
+    )
+
+    appr.subject = draft["email_subject"].strip()
+    appr.body = draft["email_body"].strip()
+    appr.content_hash = compute_content_hash(appr.recipient_email, appr.subject, appr.body)
+    off_name = draft.get("matched_offering_name") or (matched or {}).get("name", "")
+    appr.evidence_summary = [
+        {"category": f.get("category", "observation"), "finding": f.get("title", "")}
+        for f in findings[:4]
+    ] + (
+        [{"category": "matched_offering", "finding": f"{off_name} — {draft.get('match_reason') or (matched or {}).get('match_reason', '')}".strip(" —")}]
+        if off_name
+        else []
+    )
+
+    tok = res.prompt_tokens + res.completion_tokens
+    if tok > 0 or res.estimated_cost_inr > 0:
+        db.add(ProviderUsage(
+            provider_name=res.provider,
+            operation="redraft_outreach",
+            campaign_id=appr.campaign_id,
+            units_consumed=float(tok),
+            estimated_cost=res.estimated_cost_inr,
+            currency="INR",
+        ))
+    db.add(ApprovalEvent(
+        approval_id=appr.id,
+        action="redrafted",
+        actor_email=user.email,
+        content_hash=appr.content_hash,
+        note=f"Re-drafted via {res.model}" + (f" matching '{off_name}'" if off_name else ""),
+    ))
+    db.add(AuditLog(actor_email=user.email, action="approval.redrafted", resource_type="approval", resource_id=str(appr.id), details={"model": res.model, "matched_offering": off_name}))
+    db.commit()
+    db.refresh(appr)
+    out = _serialize_approval(appr, db)
+    out["model_used"] = res.model
+    out["fallback_used"] = res.fallback_used
+    return success_response(out)

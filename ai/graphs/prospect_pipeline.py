@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from ai.graphs.checkpointer import get_checkpointer
 from ai.model_gateway.gateway import ModelGateway
+from ai.services.company_profile import load_company_profile, match_best_offering
 from ai.services.personalization import generate_outreach_draft
 from ai.services.scoring import calculate_opportunity_score
 from config import get_settings
@@ -30,6 +31,7 @@ from database.models import (
     Campaign,
     Lead,
     ProviderUsage,
+    ProviderAccount,
     ResearchFinding,
     ResearchRun,
     SuppressionEntry,
@@ -464,9 +466,62 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
             run.current_node = "draft_evidence_outreach"
         settings = get_settings()
         service_offering = state.get("service_offering") or "Website & Custom Software Development"
-        findings = state.get("audit_findings") or []
+        findings = list(state.get("audit_findings") or [])
         total_tokens = int(state.get("total_tokens") or 0)
         total_cost = float(state.get("estimated_cost_inr") or 0.0)
+
+        # Load stored Company Brain, Workspace config, latest Audit metrics, ResearchRun & Campaign context
+        company_profile = load_company_profile(db)
+        ws_row = db.scalar(select(ProviderAccount).where(ProviderAccount.provider_name == "workspace_config"))
+        ws_cfg = (ws_row.config_summary or {}) if ws_row else {}
+
+        latest_audit = db.scalars(
+            select(WebsiteAudit).where(WebsiteAudit.lead_id == lead.id).order_by(WebsiteAudit.created_at.desc())
+        ).first()
+        audit_metrics: dict[str, Any] = {}
+        if latest_audit:
+            meta = latest_audit.page_metadata or {}
+            psi = meta.get("pagespeed") or {}
+            audit_metrics = {
+                "overall_score": latest_audit.overall_score,
+                "performance_score": psi.get("performance_score"),
+                "lcp_ms": psi.get("lcp_ms"),
+                "has_ssl": latest_audit.has_ssl,
+                "is_placeholder": bool(meta.get("is_placeholder")),
+                "pages_crawled": latest_audit.pages_crawled,
+            }
+            if not findings:
+                db_findings = db.scalars(
+                    select(AuditFinding).where(AuditFinding.audit_id == latest_audit.id)
+                ).all()
+                findings = [
+                    {
+                        "category": f.category,
+                        "severity": f.severity,
+                        "title": f.title,
+                        "description": f.description,
+                        "page_url": f.page_url,
+                        "evidence": f.evidence or {},
+                    }
+                    for f in db_findings
+                ]
+
+        latest_research = db.scalars(
+            select(ResearchRun).where(ResearchRun.lead_id == lead.id).order_by(ResearchRun.created_at.desc())
+        ).first()
+        research_summary = latest_research.summary if latest_research else ""
+
+        camp = db.get(Campaign, campaign_id) if campaign_id else None
+        campaign_context = f"{camp.name}: {camp.description}".strip(": ") if camp else ""
+        camp_offering = (camp.service_offering if camp else "") or service_offering
+
+        matched_offering = match_best_offering(
+            company_profile,
+            business_name=lead.business_name,
+            specialty=lead.specialty,
+            campaign_service_offering=camp_offering,
+            audit_findings=findings,
+        )
 
         if settings.ai_enable_llm_outreach:
             gw = _build_gateway()
@@ -474,17 +529,32 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
                 business_name=lead.business_name,
                 specialty=lead.specialty,
                 city=lead.city,
-                service_offering=service_offering,
+                service_offering=camp_offering,
                 audit_findings=findings,
                 has_website=bool(lead.website_url),
+                audit_metrics=audit_metrics,
+                company_profile=company_profile,
+                matched_offering=matched_offering,
+                research_summary=research_summary,
+                campaign_context=campaign_context,
+                sender_name=ws_cfg.get("sender_name", ""),
+                email_signature=ws_cfg.get("email_signature", ""),
+                booking_url=ws_cfg.get("booking_url", ""),
             )
             draft = draft_res.structured or generate_outreach_draft(
                 business_name=lead.business_name,
                 specialty=lead.specialty,
                 city=lead.city,
-                service_offering=service_offering,
+                service_offering=camp_offering,
                 audit_findings=findings,
                 has_website=bool(lead.website_url),
+                audit_metrics=audit_metrics,
+                company_profile=company_profile,
+                matched_offering=matched_offering,
+                research_summary=research_summary,
+                sender_name=ws_cfg.get("sender_name", ""),
+                email_signature=ws_cfg.get("email_signature", ""),
+                booking_url=ws_cfg.get("booking_url", ""),
             )
             dtok = draft_res.prompt_tokens + draft_res.completion_tokens
             total_tokens += dtok
@@ -510,6 +580,7 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
                 {
                     "subject": draft["email_subject"],
                     "points": len(draft["personalization_points"]),
+                    "matched_offering": draft.get("matched_offering_name") or (matched_offering or {}).get("name", ""),
                     "model": draft_res.model,
                     "fallback_used": draft_res.fallback_used,
                     "cost_inr": draft_res.estimated_cost_inr,
@@ -521,9 +592,16 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
                 business_name=lead.business_name,
                 specialty=lead.specialty,
                 city=lead.city,
-                service_offering=service_offering,
+                service_offering=camp_offering,
                 audit_findings=findings,
                 has_website=bool(lead.website_url),
+                audit_metrics=audit_metrics,
+                company_profile=company_profile,
+                matched_offering=matched_offering,
+                research_summary=research_summary,
+                sender_name=ws_cfg.get("sender_name", ""),
+                email_signature=ws_cfg.get("email_signature", ""),
+                booking_url=ws_cfg.get("booking_url", ""),
             )
             _record_step(
                 db,
@@ -531,7 +609,12 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
                 "draft_evidence_outreach",
                 "completed",
                 t0,
-                {"subject": draft["email_subject"], "points": len(draft["personalization_points"]), "model": "deterministic-v1"},
+                {
+                    "subject": draft["email_subject"],
+                    "points": len(draft["personalization_points"]),
+                    "matched_offering": draft.get("matched_offering_name") or (matched_offering or {}).get("name", ""),
+                    "model": "deterministic-v1",
+                },
             )
 
         if run:
@@ -590,8 +673,12 @@ def _node_create_approval_record(state: ProspectState) -> dict[str, Any]:
             content_hash=chash,
             evidence_summary=[
                 {"category": f.get("category", "observation"), "finding": f.get("title", "")}
-                for f in findings[:3]
-            ],
+                for f in findings[:4]
+            ] + (
+                [{"category": "matched_offering", "finding": f"{draft['matched_offering_name']} — {draft.get('match_reason', '')}".strip(" —")}]
+                if draft.get("matched_offering_name")
+                else []
+            ),
             compliance_checks={
                 "suppression_clear": True,
                 "has_opt_out_notice": "unsubscribe" in draft["email_body"].lower(),

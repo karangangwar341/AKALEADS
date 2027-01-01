@@ -94,6 +94,69 @@ def update_workspace_settings(
     return success_response(cfg)
 
 
+class CompanyProfileScanPayload(BaseModel):
+    website_url: str = Field(min_length=4, max_length=300)
+    max_subpages: int = Field(default=5, ge=1, le=8)
+
+
+@router.get("/settings/company-profile")
+def get_company_profile(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    from ai.services.company_profile import load_company_profile
+
+    return success_response(load_company_profile(db))
+
+
+@router.put("/settings/company-profile")
+def update_company_profile(
+    payload: dict,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "owner")),
+):
+    from ai.services.company_profile import save_company_profile
+
+    saved = save_company_profile(db, payload, actor_email=user.email)
+    return success_response(saved)
+
+
+@router.post("/settings/company-profile/scan")
+async def scan_company_profile(
+    payload: CompanyProfileScanPayload,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "owner")),
+):
+    """Crawl any company website URL (e.g. akainnovations.com) and extract its offerings catalog via Agent."""
+    from ai.services.company_profile import build_company_profile_from_url, save_company_profile
+    from core.exceptions import AppError
+    from integrations.crawling.ssrf import UnsafeURLError
+
+    settings = get_settings()
+    gw = ModelGateway(
+        default_provider=settings.default_ai_provider,
+        api_keys={
+            "openai": settings.openai_api_key,
+            "gemini": settings.gemini_api_key,
+            "groq": settings.groq_api_key,
+            "openrouter": settings.openrouter_api_key,
+        },
+        openai_model=settings.openai_model,
+    )
+    try:
+        profile = await build_company_profile_from_url(
+            payload.website_url,
+            gateway=gw,
+            max_subpages=payload.max_subpages,
+        )
+    except UnsafeURLError as exc:
+        raise AppError("UNSAFE_URL", str(exc), 400) from exc
+    except ValueError as exc:
+        raise AppError("INVALID_URL", str(exc), 400) from exc
+    except Exception as exc:
+        raise AppError("SCAN_FAILED", f"Could not analyze website: {type(exc).__name__}", 502) from exc
+
+    saved = save_company_profile(db, profile, actor_email=user.email)
+    return success_response(saved)
+
+
 @router.post("/system/trigger-cycle")
 def trigger_autonomous_cycle_endpoint(user: User = Depends(require_roles("admin", "owner"))):
     """Dispatch the GitHub Actions autonomous growth cycle immediately when GITHUB_DISPATCH_TOKEN is configured."""
