@@ -1,0 +1,22 @@
+# Replace growth.akainnovations.in with your production domain.
+# Only Caddy should be publicly exposed (ports 80/443). Keep Postgres & Redis private.
+
+growth.akainnovations.in {
+    encode gzip zstd
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    handle /api/* {
+        reverse_proxy api:8000
+    }
+
+    handle {
+        reverse_proxy web:3000
+    }
+}

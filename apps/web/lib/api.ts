@@ -1,0 +1,90 @@
+export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
+
+const TOKEN_KEY = "aka_ge_token";
+const USER_KEY = "aka_ge_user";
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  full_name: string;
+  role: string;
+}
+
+export function getToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem(TOKEN_KEY);
+}
+
+export function getStoredUser(): AuthUser | null {
+  if (typeof window === "undefined") return null;
+  const raw = window.localStorage.getItem(USER_KEY);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as AuthUser;
+  } catch {
+    return null;
+  }
+}
+
+export function setAuth(token: string, user: AuthUser): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(TOKEN_KEY, token);
+  window.localStorage.setItem(USER_KEY, JSON.stringify(user));
+}
+
+export function clearAuth(): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.removeItem(TOKEN_KEY);
+  window.localStorage.removeItem(USER_KEY);
+}
+
+export async function apiFetch<T = any>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getToken();
+  const headers = new Headers(init.headers || {});
+  if (!(init.body instanceof FormData) && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  const resp = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  const json = await resp.json().catch(() => ({}));
+  if (!resp.ok || json.success === false) {
+    const msg = json?.error?.message || `Request failed (${resp.status})`;
+    throw new Error(msg);
+  }
+  return json.data as T;
+}
+
+export function formatINR(value: number | null | undefined): string {
+  const n = Number(value || 0);
+  return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n);
+}
+
+const LABEL_OVERRIDES: Record<string, string> = {
+  ai: "AI",
+  seo: "SEO",
+  crm: "CRM",
+  ssl: "SSL",
+  csv: "CSV",
+  url: "URL",
+  openstreetmap: "OpenStreetMap",
+  local_ai: "Local AI",
+  manual_csv: "Manual CSV",
+  google_places: "Google Places",
+};
+
+export function formatLabel(value: string | null | undefined): string {
+  if (!value) return "—";
+  const key = value.toLowerCase();
+  if (LABEL_OVERRIDES[key]) return LABEL_OVERRIDES[key];
+  return value
+    .replace(/_/g, " ")
+    .split(" ")
+    .map((word) => {
+      const lw = word.toLowerCase();
+      if (LABEL_OVERRIDES[lw]) return LABEL_OVERRIDES[lw];
+      return word.charAt(0).toUpperCase() + word.slice(1);
+    })
+    .join(" ");
+}

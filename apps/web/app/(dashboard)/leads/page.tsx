@@ -1,0 +1,215 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { Plus, Upload } from "lucide-react";
+import { apiFetch, formatLabel } from "@/lib/api";
+import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
+
+export default function LeadsPage() {
+  const [leads, setLeads] = useState<any[]>([]);
+  const [search, setSearch] = useState("");
+  const [city, setCity] = useState("");
+  const [status, setStatus] = useState("");
+  const [direction, setDirection] = useState("");
+  const [showAdd, setShowAdd] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [form, setForm] = useState({
+    business_name: "",
+    specialty: "dermatology",
+    city: "Lucknow",
+    website_url: "",
+    email: "",
+    phone: "",
+  });
+
+  const load = async () => {
+    const q = new URLSearchParams();
+    if (search) q.set("search", search);
+    if (city) q.set("city", city);
+    if (status) q.set("status", status);
+    if (direction) q.set("direction", direction);
+    const data = await apiFetch<any[]>(`/leads?${q.toString()}`);
+    setLeads(data);
+  };
+
+  useEffect(() => {
+    load().catch(() => {});
+  }, [search, city, status, direction]);
+
+  const handleAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg("");
+    try {
+      await apiFetch("/leads", { method: "POST", body: JSON.stringify(form) });
+      setShowAdd(false);
+      setForm({ business_name: "", specialty: "dermatology", city: "Lucknow", website_url: "", email: "", phone: "" });
+      setMsg("Prospect created with source provenance and initial score.");
+      await load();
+    } catch (err: any) {
+      setMsg(err.message);
+    }
+  };
+
+  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const res = await apiFetch<any>("/leads/import", { method: "POST", body: fd });
+      setMsg(`Imported ${res.created} leads (${res.duplicates} duplicates skipped).`);
+      await load();
+    } catch (err: any) {
+      setMsg(err.message);
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader
+        title="Prospects"
+        description="Healthcare business database with source provenance, website scores, and lifecycle tracking."
+        actions={
+          <>
+            <label className="btn-secondary cursor-pointer">
+              <Upload className="h-4 w-4" />
+              Import CSV
+              <input type="file" accept=".csv" className="hidden" onChange={handleImport} />
+            </label>
+            <button onClick={() => setShowAdd(!showAdd)} className="btn-primary">
+              <Plus className="h-4 w-4" />
+              Add Prospect
+            </button>
+          </>
+        }
+      />
+
+      {msg && (
+        <div className="mb-4 rounded-md bg-brand-50 border border-teal-200 px-3 py-2 text-xs text-brand-800">{msg}</div>
+      )}
+
+      {showAdd && (
+        <form onSubmit={handleAdd} className="card p-4 mb-4 grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div>
+            <label htmlFor="lead-name" className="label">Business name *</label>
+            <input id="lead-name" className="input" required value={form.business_name} onChange={(e) => setForm({ ...form, business_name: e.target.value })} />
+          </div>
+          <div>
+            <label htmlFor="lead-specialty" className="label">Specialty</label>
+            <select id="lead-specialty" className="input" value={form.specialty} onChange={(e) => setForm({ ...form, specialty: e.target.value })}>
+              <option value="dermatology">Dermatology</option>
+              <option value="plastic_surgery">Plastic Surgery</option>
+              <option value="dental">Dental</option>
+              <option value="orthopedics">Orthopedics</option>
+              <option value="ophthalmology">Ophthalmology</option>
+              <option value="cardiology">Cardiology</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="lead-city" className="label">City</label>
+            <input id="lead-city" className="input" value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} />
+          </div>
+          <div>
+            <label htmlFor="lead-website" className="label">Website URL</label>
+            <input id="lead-website" className="input" placeholder="https://exampleclinic.com" value={form.website_url} onChange={(e) => setForm({ ...form, website_url: e.target.value })} />
+          </div>
+          <div>
+            <label htmlFor="lead-email" className="label">Email</label>
+            <input id="lead-email" className="input" type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+          </div>
+          <div>
+            <label htmlFor="lead-phone" className="label">Phone</label>
+            <input id="lead-phone" className="input" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
+          </div>
+          <div className="md:col-span-3 flex justify-end gap-2">
+            <button type="button" onClick={() => setShowAdd(false)} className="btn-secondary">Cancel</button>
+            <button type="submit" className="btn-primary">Save Prospect</button>
+          </div>
+        </form>
+      )}
+
+      <div className="card p-3 mb-4 flex flex-wrap items-center gap-2">
+        <div className="flex rounded-lg bg-slate-100 p-0.5 text-xs">
+          {[
+            { value: "", label: "All" },
+            { value: "inbound", label: "Inbound" },
+            { value: "outbound", label: "Outbound" },
+          ].map((tab) => (
+            <button
+              key={tab.label}
+              type="button"
+              onClick={() => setDirection(tab.value)}
+              className={`px-3 py-1.5 rounded-md font-medium transition-colors ${
+                direction === tab.value ? "bg-white text-brand-700 shadow-sm" : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        <input className="input max-w-xs" placeholder="Search business, email, domain..." value={search} onChange={(e) => setSearch(e.target.value)} />
+        <input className="input max-w-[160px]" placeholder="Filter city" value={city} onChange={(e) => setCity(e.target.value)} />
+        <select className="input max-w-[180px]" value={status} onChange={(e) => setStatus(e.target.value)}>
+          <option value="">All statuses</option>
+          <option value="discovered">Discovered</option>
+          <option value="researching">Researching</option>
+          <option value="qualified">Qualified</option>
+          <option value="ready_for_review">Ready for Review</option>
+          <option value="approved">Approved</option>
+          <option value="contacted">Contacted</option>
+          <option value="engaged">Engaged</option>
+          <option value="opportunity">Opportunity</option>
+          <option value="suppressed">Suppressed</option>
+        </select>
+      </div>
+
+      <div className="card overflow-x-auto">
+        <table className="w-full text-sm text-left">
+          <thead className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600 uppercase">
+            <tr>
+              <th className="px-4 py-2.5">Business</th>
+              <th className="px-4 py-2.5">Channel</th>
+              <th className="px-4 py-2.5">Priority</th>
+              <th className="px-4 py-2.5">Specialty</th>
+              <th className="px-4 py-2.5">City</th>
+              <th className="px-4 py-2.5 text-right">Audit</th>
+              <th className="px-4 py-2.5 text-right">Score</th>
+              <th className="px-4 py-2.5">Status</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {leads.map((l) => (
+              <tr key={l.id} className="hover:bg-slate-50">
+                <td className="px-4 py-2.5">
+                  <Link href={`/leads/${l.id}`} className="font-medium text-slate-900 hover:text-brand-700">
+                    {l.business_name}
+                  </Link>
+                  <div className="text-[11px] text-slate-500">{l.source}{l.utm_source ? ` · utm:${l.utm_source}` : ""}</div>
+                </td>
+                <td className="px-4 py-2.5">
+                  <span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium border ${
+                    l.direction === "inbound"
+                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                      : "bg-slate-50 text-slate-600 border-slate-200"
+                  }`}>
+                    {formatLabel(l.direction || "outbound")}
+                  </span>
+                </td>
+                <td className="px-4 py-2.5"><StatusBadge value={l.priority || "medium"} /></td>
+                <td className="px-4 py-2.5 text-slate-600">{formatLabel(l.specialty)}</td>
+                <td className="px-4 py-2.5 text-slate-600">{l.city || "—"}</td>
+                <td className="px-4 py-2.5 text-right tabular-nums text-slate-700">{l.audit_score != null ? `${l.audit_score}` : "—"}</td>
+                <td className="px-4 py-2.5 text-right tabular-nums font-medium text-slate-900">{l.opportunity_score != null ? `${l.opportunity_score}` : "—"}</td>
+                <td className="px-4 py-2.5"><StatusBadge value={l.status} /></td>
+              </tr>
+            ))}
+            {leads.length === 0 && (
+              <tr><td colSpan={8} className="px-4 py-6 text-center text-slate-500">No prospects match the current filters.</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

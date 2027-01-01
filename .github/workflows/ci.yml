@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Set up Python 3.12 and install dependencies
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python -e ".[dev]"
+      - name: Verify Alembic migration round-trip
+        env:
+          DATABASE_URL: sqlite:///./ci_migration.db
+        run: |
+          .venv/bin/alembic upgrade head
+          .venv/bin/alembic downgrade base
+          .venv/bin/alembic upgrade head
+      - name: Run AI evaluator gates (100% opt-out recall)
+        run: .venv/bin/python -m ai.evaluators.runner
+      - name: Run backend pytest suite
+        run: .venv/bin/pytest apps/api/tests -v
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies and build
+        run: |
+          npm --prefix apps/web install
+          npm --prefix apps/web run build

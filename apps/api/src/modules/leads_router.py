@@ -1,0 +1,702 @@
+from __future__ import annotations
+
+import csv
+import io
+from datetime import datetime, timezone
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, File, Query, UploadFile
+from pydantic import BaseModel, Field
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
+
+from ai.graphs.prospect_pipeline import run_prospect_pipeline
+from ai.model_gateway.gateway import ModelGateway
+from ai.services.scoring import calculate_opportunity_score
+from core.enums import ALLOWED_LEAD_TRANSITIONS, LeadStatus
+from core.exceptions import AppError, ConflictError, NotFoundError
+from core.responses import success_response
+from database.models import (
+    Activity,
+    AgentRun,
+    AgentStep,
+    AuditLog,
+    Contact,
+    Conversation,
+    DiscoveryJob,
+    DomainEventOutbox,
+    Lead,
+    LeadNote,
+    LeadSource,
+    LeadTag,
+    ProviderUsage,
+    ResearchFinding,
+    ResearchRun,
+    User,
+    WebsiteAudit,
+)
+from database.session import get_db
+from dependencies import get_current_user, require_roles
+from integrations.business_data.google_places import GooglePlacesProvider
+from integrations.business_data.normalizer import extract_domain, normalize_business_name, normalize_phone, normalize_url
+from integrations.business_data.openstreetmap import OpenStreetMapProvider
+from config import get_settings
+
+router = APIRouter(tags=["leads", "discovery"])
+
+
+def _serialize_lead(lead: Lead, include_relations: bool = False) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "id": str(lead.id),
+        "business_name": lead.business_name,
+        "business_type": lead.business_type,
+        "specialty": lead.specialty,
+        "city": lead.city,
+        "state": lead.state,
+        "country": lead.country,
+        "address": lead.address,
+        "phone": lead.phone,
+        "email": lead.email,
+        "website_url": lead.website_url,
+        "website_domain": lead.website_domain,
+        "status": lead.status,
+        "source": lead.source,
+        "direction": lead.direction,
+        "priority": lead.priority,
+        "assignee_id": str(lead.assignee_id) if lead.assignee_id else None,
+        "budget": lead.budget,
+        "project_type": lead.project_type,
+        "inquiry_message": lead.inquiry_message,
+        "utm_source": lead.utm_source,
+        "utm_medium": lead.utm_medium,
+        "utm_campaign": lead.utm_campaign,
+        "last_contacted_at": lead.last_contacted_at.isoformat() if lead.last_contacted_at else None,
+        "next_follow_up_at": lead.next_follow_up_at.isoformat() if lead.next_follow_up_at else None,
+        "tags": [t.name for t in (lead.tags or [])],
+        "audit_score": lead.audit_score,
+        "opportunity_score": lead.opportunity_score,
+        "score_breakdown": lead.score_breakdown,
+        "confidence_score": lead.confidence_score,
+        "verified": lead.verified,
+        "notes": lead.notes,
+        "last_activity_at": lead.last_activity_at.isoformat() if lead.last_activity_at else None,
+        "created_at": lead.created_at.isoformat() if lead.created_at else None,
+    }
+    if include_relations:
+        data["contacts"] = [
+            {
+                "id": str(c.id), "full_name": c.full_name, "role_title": c.role_title,
+                "email": c.email, "phone": c.phone, "is_primary": c.is_primary, "verified": c.verified, "source": c.source,
+            }
+            for c in lead.contacts
+        ]
+        data["sources"] = [
+            {
+                "id": str(s.id), "provider": s.provider, "external_id": s.external_id,
+                "source_url": s.source_url, "retrieved_at": s.retrieved_at.isoformat(),
+            }
+            for s in lead.sources
+        ]
+        data["research_findings"] = [
+            {
+                "id": str(f.id), "category": f.category, "finding": f.finding,
+                "fact_type": f.fact_type, "confidence": f.confidence, "verified": f.verified, "generated_by": f.generated_by,
+            }
+            for f in lead.research_findings
+        ]
+        data["audits"] = [
+            {
+                "id": str(a.id), "target_url": a.target_url, "status": a.status,
+                "overall_score": a.overall_score, "recommended_service": a.recommended_service,
+                "completed_at": a.completed_at.isoformat() if a.completed_at else None,
+            }
+            for a in sorted(lead.audits, key=lambda x: x.created_at, reverse=True)
+        ]
+        data["lead_notes"] = [
+            {
+                "id": str(n.id),
+                "author_name": n.author_name,
+                "body": n.body,
+                "created_at": n.created_at.isoformat(),
+            }
+            for n in sorted(lead.lead_notes, key=lambda x: x.created_at, reverse=True)
+        ]
+    return data
+
+
+def _find_duplicate_lead(db: Session, name: str, domain: str, phone: str, city: str) -> Lead | None:
+    norm_name = normalize_business_name(name)
+    norm_phone = normalize_phone(phone)
+    if domain:
+        hit = db.scalar(select(Lead).where(Lead.website_domain == domain))
+        if hit:
+            return hit
+    candidates = db.scalars(select(Lead).where(Lead.normalized_name == norm_name)).all()
+    for cand in candidates:
+        if cand.city.lower().strip() == city.lower().strip():
+            return cand
+        if norm_phone and normalize_phone(cand.phone) == norm_phone:
+            return cand
+    return None
+
+
+class LeadCreate(BaseModel):
+    business_name: str = Field(min_length=2, max_length=255)
+    business_type: str = "clinic"
+    specialty: str = "general"
+    city: str = ""
+    state: str = "Uttar Pradesh"
+    address: str = ""
+    phone: str = ""
+    email: str = ""
+    website_url: str = ""
+    source: str = "manual"
+    verified: bool = False
+    notes: str = ""
+
+
+class LeadUpdate(BaseModel):
+    business_name: str | None = None
+    specialty: str | None = None
+    city: str | None = None
+    phone: str | None = None
+    email: str | None = None
+    website_url: str | None = None
+    status: str | None = None
+    verified: bool | None = None
+    notes: str | None = None
+    priority: str | None = None
+    assignee_id: UUID | None = None
+    budget: str | None = None
+    project_type: str | None = None
+    next_follow_up_at: str | None = None
+
+
+class LeadNoteCreate(BaseModel):
+    body: str = Field(min_length=1, max_length=5000)
+
+
+class LeadTagsUpdate(BaseModel):
+    tags: list[str] = Field(default_factory=list)
+
+
+class DiscoverySearchRequest(BaseModel):
+    provider: str = "openstreetmap"
+    query: str = Field(min_length=2)
+    location: str = Field(min_length=2)
+    specialty: str = "dermatology"
+    limit: int = Field(default=10, ge=1, le=30)
+    campaign_id: UUID | None = None
+
+
+@router.get("/leads")
+def list_leads(
+    search: str | None = Query(default=None),
+    city: str | None = Query(default=None),
+    specialty: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    direction: str | None = Query(default=None),
+    priority: str | None = Query(default=None),
+    assignee_id: UUID | None = Query(default=None),
+    has_website: bool | None = Query(default=None),
+    min_score: float | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    stmt = select(Lead)
+    if search:
+        pattern = f"%{search.strip()}%"
+        stmt = stmt.where(or_(Lead.business_name.ilike(pattern), Lead.city.ilike(pattern), Lead.specialty.ilike(pattern), Lead.website_domain.ilike(pattern), Lead.email.ilike(pattern)))
+    if city:
+        stmt = stmt.where(Lead.city.ilike(f"%{city.strip()}%"))
+    if specialty:
+        stmt = stmt.where(Lead.specialty.ilike(f"%{specialty.strip()}%"))
+    if status:
+        stmt = stmt.where(Lead.status == status.strip().lower())
+    if direction:
+        stmt = stmt.where(Lead.direction == direction.strip().lower())
+    if priority:
+        stmt = stmt.where(Lead.priority == priority.strip().lower())
+    if assignee_id:
+        stmt = stmt.where(Lead.assignee_id == assignee_id)
+    if has_website is True:
+        stmt = stmt.where(Lead.website_url != "")
+    elif has_website is False:
+        stmt = stmt.where(Lead.website_url == "")
+    if min_score is not None:
+        stmt = stmt.where(Lead.opportunity_score >= min_score)
+
+    all_matching = db.scalars(stmt.order_by(Lead.opportunity_score.desc().nulls_last(), Lead.created_at.desc())).all()
+    page = all_matching[offset: offset + limit]
+    return success_response(
+        [_serialize_lead(l) for l in page],
+        meta={"total": len(all_matching), "limit": limit, "offset": offset},
+    )
+
+
+@router.post("/leads", status_code=201)
+def create_lead(payload: LeadCreate, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "sales"))):
+    url = normalize_url(payload.website_url)
+    domain = extract_domain(url)
+    dup = _find_duplicate_lead(db, payload.business_name, domain, payload.phone, payload.city)
+    if dup:
+        raise ConflictError(f"Duplicate lead detected: matches existing record '{dup.business_name}' ({dup.id})")
+
+    opp_score, breakdown = calculate_opportunity_score(
+        specialty=payload.specialty, city=payload.city, website_url=url,
+        has_email=bool(payload.email), has_phone=bool(payload.phone), verified=payload.verified,
+    )
+    lead = Lead(
+        business_name=payload.business_name.strip(),
+        normalized_name=normalize_business_name(payload.business_name),
+        business_type=payload.business_type,
+        specialty=payload.specialty.lower().replace(" ", "_"),
+        city=payload.city.strip(),
+        state=payload.state.strip(),
+        address=payload.address.strip(),
+        phone=payload.phone.strip(),
+        email=payload.email.strip().lower(),
+        website_url=url,
+        website_domain=domain,
+        status=LeadStatus.DISCOVERED.value,
+        source=payload.source,
+        opportunity_score=opp_score,
+        score_breakdown=breakdown,
+        confidence_score=0.9 if payload.verified else 0.7,
+        verified=payload.verified,
+        notes=payload.notes,
+        last_activity_at=datetime.now(timezone.utc),
+    )
+    db.add(lead)
+    db.flush()
+    db.add(LeadSource(lead_id=lead.id, provider=payload.source, external_id=f"manual-{lead.id}", source_url=url))
+    db.add(DomainEventOutbox(event_type="lead.discovered", aggregate_id=str(lead.id), payload={"business_name": lead.business_name}))
+    db.add(AuditLog(actor_email=user.email, action="lead.created", resource_type="lead", resource_id=str(lead.id)))
+    db.commit()
+    db.refresh(lead)
+    return success_response(_serialize_lead(lead, include_relations=True))
+
+
+@router.get("/leads/{lead_id}")
+def get_lead(lead_id: UUID, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    lead = db.get(Lead, lead_id)
+    if not lead:
+        raise NotFoundError("Lead", str(lead_id))
+    data = _serialize_lead(lead, include_relations=True)
+    data["activities"] = [
+        {"id": str(a.id), "activity_type": a.activity_type, "summary": a.summary, "actor_name": a.actor_name, "created_at": a.created_at.isoformat()}
+        for a in db.scalars(select(Activity).where(Activity.lead_id == lead.id).order_by(Activity.created_at.desc())).all()
+    ]
+    data["conversations"] = [
+        {"id": str(c.id), "subject": c.subject, "status": c.status, "last_reply_category": c.last_reply_category}
+        for c in db.scalars(select(Conversation).where(Conversation.lead_id == lead.id)).all()
+    ]
+    return success_response(data)
+
+
+@router.patch("/leads/{lead_id}")
+def update_lead(lead_id: UUID, payload: LeadUpdate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    lead = db.get(Lead, lead_id)
+    if not lead:
+        raise NotFoundError("Lead", str(lead_id))
+    if payload.status is not None and payload.status != lead.status:
+        try:
+            cur = LeadStatus(lead.status)
+            nxt = LeadStatus(payload.status)
+        except ValueError as exc:
+            raise AppError("INVALID_STATUS", f"Unknown lead status: {payload.status}", 400) from exc
+        if nxt not in ALLOWED_LEAD_TRANSITIONS.get(cur, set()):
+            raise AppError("INVALID_TRANSITION", f"Transition {cur.value} -> {nxt.value} is not allowed", 400)
+        lead.status = nxt.value
+
+    if payload.business_name is not None:
+        lead.business_name = payload.business_name.strip()
+        lead.normalized_name = normalize_business_name(lead.business_name)
+    if payload.specialty is not None:
+        lead.specialty = payload.specialty.lower().replace(" ", "_")
+    if payload.city is not None:
+        lead.city = payload.city.strip()
+    if payload.phone is not None:
+        lead.phone = payload.phone.strip()
+    if payload.email is not None:
+        lead.email = payload.email.strip().lower()
+    if payload.website_url is not None:
+        lead.website_url = normalize_url(payload.website_url)
+        lead.website_domain = extract_domain(lead.website_url)
+    if payload.verified is not None:
+        lead.verified = payload.verified
+    if payload.notes is not None:
+        lead.notes = payload.notes
+    if payload.priority is not None and payload.priority in {"low", "medium", "high"}:
+        lead.priority = payload.priority
+    if payload.budget is not None:
+        lead.budget = payload.budget.strip()
+    if payload.project_type is not None:
+        lead.project_type = payload.project_type.strip()
+    if payload.assignee_id is not None and payload.assignee_id != lead.assignee_id:
+        lead.assignee_id = payload.assignee_id
+        owner = db.get(User, payload.assignee_id)
+        db.add(Activity(
+            lead_id=lead.id,
+            activity_type="assignment_changed",
+            summary=f"Assigned to {owner.full_name if owner else 'user'}",
+            actor_name=user.full_name,
+        ))
+    if payload.next_follow_up_at is not None:
+        raw_dt = payload.next_follow_up_at.strip()
+        if raw_dt:
+            try:
+                parsed_dt = datetime.fromisoformat(raw_dt.replace("Z", "+00:00"))
+                if parsed_dt.tzinfo is None:
+                    parsed_dt = parsed_dt.replace(tzinfo=timezone.utc)
+                lead.next_follow_up_at = parsed_dt
+                db.add(Activity(
+                    lead_id=lead.id,
+                    activity_type="follow_up_created",
+                    summary=f"Follow-up scheduled for {parsed_dt.date().isoformat()}",
+                    actor_name=user.full_name,
+                ))
+            except ValueError as exc:
+                raise AppError("INVALID_DATE", f"Invalid follow-up date: {raw_dt}", 400) from exc
+        else:
+            lead.next_follow_up_at = None
+
+    opp_score, breakdown = calculate_opportunity_score(
+        specialty=lead.specialty, city=lead.city, website_url=lead.website_url,
+        audit_score=lead.audit_score, has_email=bool(lead.email), has_phone=bool(lead.phone), verified=lead.verified,
+    )
+    lead.opportunity_score = opp_score
+    lead.score_breakdown = breakdown
+    lead.last_activity_at = datetime.now(timezone.utc)
+    db.add(AuditLog(actor_email=user.email, action="lead.updated", resource_type="lead", resource_id=str(lead.id)))
+    db.commit()
+    db.refresh(lead)
+    return success_response(_serialize_lead(lead))
+
+
+@router.post("/leads/import")
+async def import_leads_csv(file: UploadFile = File(...), db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "sales"))):
+    if not (file.filename or "").lower().endswith(".csv"):
+        raise AppError("INVALID_FILE", "Only CSV files are supported for lead import", 400)
+    raw = await file.read(2_000_001)
+    if len(raw) > 2_000_000:
+        raise AppError("PAYLOAD_TOO_LARGE", "CSV file exceeds 2 MB limit", 413)
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise AppError("INVALID_ENCODING", "CSV file must be valid UTF-8", 400) from exc
+    reader = csv.DictReader(io.StringIO(text))
+    created = 0
+    duplicates = 0
+    skipped = 0
+    for idx, row in enumerate(reader):
+        if idx >= 1000:
+            raise AppError("TOO_MANY_ROWS", "CSV import is capped at 1,000 rows per batch", 400)
+        name = (row.get("business_name") or row.get("name") or "").strip()
+        if not name:
+            skipped += 1
+            continue
+        url = normalize_url(row.get("website_url") or row.get("website") or "")
+        domain = extract_domain(url)
+        city = (row.get("city") or "").strip()
+        phone = (row.get("phone") or "").strip()
+        if _find_duplicate_lead(db, name, domain, phone, city):
+            duplicates += 1
+            continue
+        spec = (row.get("specialty") or "general").strip().lower().replace(" ", "_")
+        email = (row.get("email") or "").strip().lower()
+        opp, brk = calculate_opportunity_score(specialty=spec, city=city, website_url=url, has_email=bool(email), has_phone=bool(phone))
+        lead = Lead(
+            business_name=name,
+            normalized_name=normalize_business_name(name),
+            business_type=(row.get("business_type") or "clinic").strip(),
+            specialty=spec,
+            city=city,
+            state=(row.get("state") or "Uttar Pradesh").strip(),
+            phone=phone,
+            email=email,
+            website_url=url,
+            website_domain=domain,
+            source="manual_csv",
+            status=LeadStatus.DISCOVERED.value,
+            opportunity_score=opp,
+            score_breakdown=brk,
+            confidence_score=0.72,
+        )
+        db.add(lead)
+        db.flush()
+        db.add(LeadSource(lead_id=lead.id, provider="manual_csv", external_id=f"csv-{lead.id}", raw_reference=dict(row)))
+        created += 1
+    db.add(AuditLog(actor_email=user.email, action="leads.imported", resource_type="lead", details={"created": created, "duplicates": duplicates, "skipped": skipped}))
+    db.commit()
+    return success_response({"created": created, "duplicates": duplicates, "skipped": skipped})
+
+
+@router.post("/discovery/search")
+async def run_discovery(payload: DiscoverySearchRequest, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    settings = get_settings()
+    if payload.provider == "google_places":
+        provider = GooglePlacesProvider(api_key=settings.google_places_api_key)
+    else:
+        provider = OpenStreetMapProvider()
+
+    records = await provider.search(payload.query, payload.location, payload.specialty, payload.limit)
+    created = 0
+    duplicates = 0
+    for rec in records:
+        url = normalize_url(rec.website_url)
+        domain = extract_domain(url)
+        if _find_duplicate_lead(db, rec.business_name, domain, rec.phone, rec.city):
+            duplicates += 1
+            continue
+        opp, brk = calculate_opportunity_score(
+            specialty=rec.specialty, city=rec.city, website_url=url, has_email=bool(rec.email), has_phone=bool(rec.phone)
+        )
+        lead = Lead(
+            business_name=rec.business_name,
+            normalized_name=normalize_business_name(rec.business_name),
+            business_type=rec.business_type,
+            specialty=rec.specialty,
+            city=rec.city,
+            state=rec.state,
+            country=rec.country,
+            address=rec.address,
+            phone=rec.phone,
+            email=rec.email,
+            website_url=url,
+            website_domain=domain,
+            source=rec.provider,
+            status=LeadStatus.DISCOVERED.value,
+            opportunity_score=opp,
+            score_breakdown=brk,
+            confidence_score=0.65,
+        )
+        db.add(lead)
+        db.flush()
+        db.add(LeadSource(
+            lead_id=lead.id,
+            provider=rec.provider,
+            external_id=rec.external_id or f"{rec.provider}-{lead.id}",
+            source_url=rec.source_url,
+            raw_reference=rec.raw_reference,
+        ))
+        created += 1
+
+    job = DiscoveryJob(
+        provider=payload.provider,
+        query=payload.query,
+        location=payload.location,
+        specialty=payload.specialty,
+        limit_count=payload.limit,
+        status="completed",
+        discovered_count=len(records),
+        created_count=created,
+        duplicate_count=duplicates,
+        campaign_id=payload.campaign_id,
+    )
+    db.add(job)
+    db.add(ProviderUsage(provider_name=payload.provider, operation="search", campaign_id=payload.campaign_id, units_consumed=float(len(records) or 1), estimated_cost=0.0))
+    db.add(AuditLog(actor_email=user.email, action="discovery.search", resource_type="discovery_job", details={"query": payload.query, "location": payload.location, "created": created}))
+    db.commit()
+    db.refresh(job)
+    return success_response({
+        "id": str(job.id),
+        "provider": job.provider,
+        "query": job.query,
+        "location": job.location,
+        "status": job.status,
+        "discovered_count": job.discovered_count,
+        "created_count": job.created_count,
+        "duplicate_count": job.duplicate_count,
+    })
+
+
+@router.get("/discovery/jobs")
+def list_discovery_jobs(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    jobs = db.scalars(select(DiscoveryJob).order_by(DiscoveryJob.created_at.desc()).limit(30)).all()
+    return success_response([
+        {
+            "id": str(j.id), "provider": j.provider, "query": j.query, "location": j.location,
+            "specialty": j.specialty, "status": j.status, "discovered_count": j.discovered_count,
+            "created_count": j.created_count, "duplicate_count": j.duplicate_count,
+            "created_at": j.created_at.isoformat(),
+        }
+        for j in jobs
+    ])
+
+
+@router.get("/discovery/jobs/{job_id}")
+def get_discovery_job(job_id: UUID, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    job = db.get(DiscoveryJob, job_id)
+    if not job:
+        raise NotFoundError("DiscoveryJob", str(job_id))
+    return success_response({
+        "id": str(job.id), "provider": job.provider, "query": job.query, "location": job.location,
+        "status": job.status, "discovered_count": job.discovered_count, "created_count": job.created_count,
+        "duplicate_count": job.duplicate_count,
+    })
+
+
+@router.post("/leads/{lead_id}/research")
+def run_lead_research(lead_id: UUID, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    lead = db.get(Lead, lead_id)
+    if not lead:
+        raise NotFoundError("Lead", str(lead_id))
+    settings = get_settings()
+    gw = ModelGateway(
+        default_provider=settings.default_ai_provider,
+        api_keys={
+            "gemini": settings.gemini_api_key,
+            "groq": settings.groq_api_key,
+            "openrouter": settings.openrouter_api_key,
+        },
+    )
+    res = gw.summarize_prospect(lead.business_name, lead.specialty, lead.city, lead.audit_score)
+    db.add(ProviderUsage(
+        provider_name=res.provider,
+        operation="summarize_prospect",
+        units_consumed=float(res.prompt_tokens + res.completion_tokens),
+        estimated_cost=res.estimated_cost_inr,
+        currency="INR",
+    ))
+    opp_score, breakdown = calculate_opportunity_score(
+        specialty=lead.specialty, city=lead.city, website_url=lead.website_url,
+        audit_score=lead.audit_score, has_email=bool(lead.email), has_phone=bool(lead.phone), verified=lead.verified,
+    )
+    lead.opportunity_score = opp_score
+    lead.score_breakdown = breakdown
+    rr = ResearchRun(
+        lead_id=lead.id,
+        status="completed",
+        summary=res.output_text,
+        digital_presence={"has_website": bool(lead.website_url), "domain": lead.website_domain, "audit_score": lead.audit_score},
+        recommended_service="Healthcare Website Redesign & Appointment Flow" if (lead.audit_score or 0) < 70 else "Service Page SEO Optimization",
+        confidence=0.86 if lead.verified else 0.72,
+        model_used=res.model,
+    )
+    db.add(rr)
+    db.add(ResearchFinding(
+        lead_id=lead.id, category="digital_presence", finding=res.output_text,
+        fact_type="interpretation", confidence=rr.confidence, generated_by=res.model, verified=False,
+    ))
+    arun = AgentRun(
+        workflow_name="lead_intelligence_research",
+        lead_id=lead.id,
+        status="completed",
+        current_node="completed",
+        model_used=res.model,
+        total_tokens=res.prompt_tokens + res.completion_tokens,
+        estimated_cost_inr=res.estimated_cost_inr,
+        output_summary={"opportunity_score": opp_score},
+        completed_at=datetime.now(timezone.utc),
+    )
+    db.add(arun)
+    db.flush()
+    db.add(AgentStep(run_id=arun.id, node_name="summarize_prospect", status="completed", execution_time_ms=85, token_usage={"total": res.prompt_tokens + res.completion_tokens}, output_summary={"ok": True}))
+    db.add(Activity(lead_id=lead.id, activity_type="research", summary=f"Generated prospect research summary (score {opp_score}).", actor_name=user.full_name))
+    db.commit()
+    return success_response({"lead_id": str(lead.id), "summary": rr.summary, "opportunity_score": opp_score, "breakdown": breakdown})
+
+
+class PipelineRunRequest(BaseModel):
+    campaign_id: UUID | None = None
+    skip_live_crawl: bool = False
+
+
+@router.post("/leads/{lead_id}/run-pipeline")
+async def trigger_prospect_pipeline(
+    lead_id: UUID,
+    payload: PipelineRunRequest | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "sales")),
+):
+    if not db.get(Lead, lead_id):
+        raise NotFoundError("Lead", str(lead_id))
+    result = await run_prospect_pipeline(
+        db,
+        lead_id=lead_id,
+        campaign_id=payload.campaign_id if payload else None,
+        actor_name=user.full_name,
+        skip_live_crawl=payload.skip_live_crawl if payload else False,
+    )
+    db.add(AuditLog(
+        actor_email=user.email,
+        action="pipeline.executed",
+        resource_type="lead",
+        resource_id=str(lead_id),
+        details={"run_id": result.get("run_id"), "status": result.get("status")},
+    ))
+    db.commit()
+    return success_response(result)
+
+
+@router.get("/leads/{lead_id}/notes")
+def list_lead_notes(lead_id: UUID, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    if not db.get(Lead, lead_id):
+        raise NotFoundError("Lead", str(lead_id))
+    rows = db.scalars(select(LeadNote).where(LeadNote.lead_id == lead_id).order_by(LeadNote.created_at.desc())).all()
+    return success_response([
+        {"id": str(n.id), "author_name": n.author_name, "body": n.body, "created_at": n.created_at.isoformat()}
+        for n in rows
+    ])
+
+
+@router.post("/leads/{lead_id}/notes", status_code=201)
+def add_lead_note(lead_id: UUID, payload: LeadNoteCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    lead = db.get(Lead, lead_id)
+    if not lead:
+        raise NotFoundError("Lead", str(lead_id))
+    note = LeadNote(lead_id=lead.id, author_name=user.full_name, body=payload.body.strip())
+    db.add(note)
+    lead.last_activity_at = datetime.now(timezone.utc)
+    db.add(Activity(lead_id=lead.id, activity_type="note_added", summary=payload.body.strip()[:140], actor_name=user.full_name))
+    db.commit()
+    db.refresh(note)
+    return success_response({"id": str(note.id), "author_name": note.author_name, "body": note.body, "created_at": note.created_at.isoformat()})
+
+
+@router.put("/leads/{lead_id}/tags")
+def set_lead_tags(lead_id: UUID, payload: LeadTagsUpdate, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    lead = db.get(Lead, lead_id)
+    if not lead:
+        raise NotFoundError("Lead", str(lead_id))
+    cleaned = []
+    seen = set()
+    for raw in payload.tags:
+        name = raw.strip()
+        if name and name.lower() not in seen:
+            seen.add(name.lower())
+            cleaned.append(name)
+    tag_objs: list[LeadTag] = []
+    for name in cleaned:
+        t = db.scalar(select(LeadTag).where(LeadTag.name == name))
+        if not t:
+            t = LeadTag(name=name)
+            db.add(t)
+            db.flush()
+        tag_objs.append(t)
+    lead.tags = tag_objs
+    db.commit()
+    return success_response({"lead_id": str(lead.id), "tags": [t.name for t in lead.tags]})
+
+
+@router.get("/leads/{lead_id}/research")
+def get_lead_research(lead_id: UUID, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    lead = db.get(Lead, lead_id)
+    if not lead:
+        raise NotFoundError("Lead", str(lead_id))
+    runs = db.scalars(select(ResearchRun).where(ResearchRun.lead_id == lead_id).order_by(ResearchRun.created_at.desc())).all()
+    findings = db.scalars(select(ResearchFinding).where(ResearchFinding.lead_id == lead_id).order_by(ResearchFinding.created_at.desc())).all()
+    return success_response({
+        "runs": [
+            {"id": str(r.id), "summary": r.summary, "digital_presence": r.digital_presence, "recommended_service": r.recommended_service, "confidence": r.confidence, "model_used": r.model_used, "created_at": r.created_at.isoformat()}
+            for r in runs
+        ],
+        "findings": [
+            {"id": str(f.id), "category": f.category, "finding": f.finding, "fact_type": f.fact_type, "confidence": f.confidence, "verified": f.verified, "generated_by": f.generated_by}
+            for f in findings
+        ],
+    })
