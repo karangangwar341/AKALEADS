@@ -1,16 +1,28 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import Link from "next/link";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search, Sparkles } from "lucide-react";
-import { apiFetch, formatLabel } from "@/lib/api";
+import { CATEGORY_SUGGESTIONS, apiFetch, formatLabel } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 
 export default function DiscoveryPage() {
-  const [jobs, setJobs] = useState<any[]>([]);
+  const queryClient = useQueryClient();
+  const { data: jobs = [] } = useQuery({
+    queryKey: ["discovery-jobs"],
+    queryFn: () => apiFetch<any[]>("/discovery/jobs"),
+  });
+  const { data: campaigns = [] } = useQuery({
+    queryKey: ["campaigns"],
+    queryFn: () => apiFetch<any[]>("/campaigns"),
+  });
+
+  const [campaignId, setCampaignId] = useState("");
   const [provider, setProvider] = useState("openstreetmap");
-  const [query, setQuery] = useState("dermatologist clinic");
+  const [query, setQuery] = useState("schools");
   const [location, setLocation] = useState("Lucknow");
-  const [specialty, setSpecialty] = useState("dermatology");
+  const [specialty, setSpecialty] = useState("school");
   const [limit, setLimit] = useState(10);
   const [nlPrompt, setNlPrompt] = useState("");
   const [nlPlan, setNlPlan] = useState<any | null>(null);
@@ -18,8 +30,13 @@ export default function DiscoveryPage() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
 
-  const load = () => apiFetch<any[]>("/discovery/jobs").then(setJobs).catch(() => {});
-  useEffect(() => { load(); }, []);
+  const refreshAll = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["discovery-jobs"] }),
+      queryClient.invalidateQueries({ queryKey: ["campaigns"] }),
+      queryClient.invalidateQueries({ queryKey: ["leads"] }),
+    ]);
+  };
 
   const handleNlSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -30,14 +47,20 @@ export default function DiscoveryPage() {
     try {
       const res = await apiFetch<any>("/discovery/nl-search", {
         method: "POST",
-        body: JSON.stringify({ prompt: nlPrompt.trim(), provider: "auto", limit_per_query: 6 }),
+        body: JSON.stringify({
+          prompt: nlPrompt.trim(),
+          provider: "auto",
+          limit_per_query: 6,
+          campaign_id: campaignId || null,
+        }),
       });
       setNlPlan(res);
+      const assignedNote = campaignId ? `, ${res.assigned_to_campaign ?? 0} assigned to campaign` : "";
       setMsg(
         `AI Discovery (${(res.providers_used || []).join(", ")}${res.fallback_triggered ? " + ddgs fallback" : ""}): ` +
-        `${res.discovered_count} found, ${res.created_count} added, ${res.duplicate_count} duplicates skipped.`
+        `${res.discovered_count} found, ${res.created_count} added, ${res.duplicate_count} duplicates skipped${assignedNote}.`
       );
-      await load();
+      await refreshAll();
     } catch (err: any) {
       setMsg(err.message);
     } finally {
@@ -52,10 +75,18 @@ export default function DiscoveryPage() {
     try {
       const res = await apiFetch<any>("/discovery/search", {
         method: "POST",
-        body: JSON.stringify({ provider, query, location, specialty, limit }),
+        body: JSON.stringify({
+          provider,
+          query,
+          location,
+          specialty: specialty.trim().toLowerCase().replace(/\s+/g, "_") || "general",
+          limit,
+          campaign_id: campaignId || null,
+        }),
       });
-      setMsg(`Discovery completed: ${res.discovered_count} found, ${res.created_count} added, ${res.duplicate_count} duplicates skipped.`);
-      await load();
+      const assignedNote = campaignId ? `, ${res.assigned_to_campaign ?? 0} assigned to campaign` : "";
+      setMsg(`Discovery completed: ${res.discovered_count} found, ${res.created_count} added, ${res.duplicate_count} duplicates skipped${assignedNote}.`);
+      await refreshAll();
     } catch (err: any) {
       setMsg(err.message);
     } finally {
@@ -67,8 +98,27 @@ export default function DiscoveryPage() {
     <div>
       <PageHeader
         title="Lead Discovery"
-        description="Search healthcare businesses across replaceable providers with deduplication and source provenance."
+        description="Discover businesses across any industry (schools, clinics, pharmacies, restaurants, retail, B2B) and attach results directly to a campaign."
       />
+
+      <div className="card p-3 mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <label htmlFor="discovery-campaign" className="text-xs font-semibold text-slate-700">
+          Assign discovered prospects to campaign (optional)
+        </label>
+        <select
+          id="discovery-campaign"
+          className="input sm:max-w-md"
+          value={campaignId}
+          onChange={(e) => setCampaignId(e.target.value)}
+        >
+          <option value="">No campaign (save to Prospects database only)</option>
+          {campaigns.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name} ({c.status} · {c.lead_count} leads)
+            </option>
+          ))}
+        </select>
+      </div>
 
       <form onSubmit={handleNlSearch} className="card p-4 mb-4 space-y-2.5 border-teal-200 bg-brand-50/30">
         <div className="flex items-center gap-2 text-xs font-semibold text-brand-800 uppercase">
@@ -78,7 +128,7 @@ export default function DiscoveryPage() {
         <div className="flex flex-col md:flex-row gap-2">
           <input
             className="input flex-1"
-            placeholder='e.g. "Find dermatology and dental clinics in Lucknow that need modern websites"'
+            placeholder='e.g. "Find private schools in Lucknow" or "Find medical stores in Kanpur" or "Find restaurants in Dehradun"'
             value={nlPrompt}
             onChange={(e) => setNlPrompt(e.target.value)}
             required
@@ -112,23 +162,26 @@ export default function DiscoveryPage() {
         </div>
         <div>
           <label className="label">Search query</label>
-          <input className="input" value={query} onChange={(e) => setQuery(e.target.value)} required />
+          <input className="input" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="e.g. CBSE schools, pharmacies, salons" required />
         </div>
         <div>
           <label className="label">City / location</label>
           <input className="input" value={location} onChange={(e) => setLocation(e.target.value)} required />
         </div>
         <div>
-          <label className="label">Specialty</label>
-          <select className="input" value={specialty} onChange={(e) => setSpecialty(e.target.value)}>
-            <option value="dermatology">Dermatology</option>
-            <option value="plastic_surgery">Plastic Surgery</option>
-            <option value="dental">Dental</option>
-            <option value="orthopedics">Orthopedics</option>
-            <option value="ophthalmology">Ophthalmology</option>
-            <option value="cardiology">Cardiology</option>
-            <option value="pharmacy">Pharmacy / Medical Store</option>
-          </select>
+          <label className="label">Category / specialty</label>
+          <input
+            className="input"
+            list="category-suggestions"
+            value={specialty}
+            onChange={(e) => setSpecialty(e.target.value)}
+            placeholder="e.g. school, pharmacy, hotel"
+          />
+          <datalist id="category-suggestions">
+            {CATEGORY_SUGGESTIONS.map((cat) => (
+              <option key={cat} value={cat}>{formatLabel(cat)}</option>
+            ))}
+          </datalist>
         </div>
         <div>
           <button type="submit" disabled={busy} className="btn-primary w-full">
@@ -138,7 +191,7 @@ export default function DiscoveryPage() {
         </div>
         <div className="md:col-span-5 flex items-center justify-between text-xs text-slate-500">
           <span>Max results per run: <input type="number" min={1} max={30} value={limit} onChange={(e) => setLimit(Number(e.target.value))} className="w-16 ml-1 border border-slate-300 rounded px-1.5 py-0.5 text-slate-800" /></span>
-          <span>All discovered records are normalized and checked against existing domains, names, and phone numbers.</span>
+          <span>All discovered records are normalized, deduplicated, and linked to the selected campaign (including matching existing prospects).</span>
         </div>
       </form>
 
@@ -150,6 +203,7 @@ export default function DiscoveryPage() {
           <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600 uppercase">
             <tr>
               <th className="px-4 py-2.5">Query</th>
+              <th className="px-4 py-2.5">Campaign</th>
               <th className="px-4 py-2.5">Location</th>
               <th className="px-4 py-2.5">Provider</th>
               <th className="px-4 py-2.5 text-right">Found</th>
@@ -162,6 +216,15 @@ export default function DiscoveryPage() {
             {jobs.map((j) => (
               <tr key={j.id}>
                 <td className="px-4 py-2.5 font-medium text-slate-900">{j.query}</td>
+                <td className="px-4 py-2.5 text-xs text-slate-600">
+                  {j.campaign_id ? (
+                    <Link href={`/leads?campaign_id=${j.campaign_id}`} className="text-brand-700 hover:underline">
+                      {j.campaign_name || "View Campaign"}
+                    </Link>
+                  ) : (
+                    "—"
+                  )}
+                </td>
                 <td className="px-4 py-2.5 text-slate-600">{j.location}</td>
                 <td className="px-4 py-2.5 text-slate-600">{formatLabel(j.provider)}</td>
                 <td className="px-4 py-2.5 text-right tabular-nums">{j.discovered_count}</td>
@@ -171,7 +234,7 @@ export default function DiscoveryPage() {
               </tr>
             ))}
             {jobs.length === 0 && (
-              <tr><td colSpan={7} className="px-4 py-6 text-center text-slate-500">No discovery jobs run yet.</td></tr>
+              <tr><td colSpan={8} className="px-4 py-6 text-center text-slate-500">No discovery jobs run yet.</td></tr>
             )}
           </tbody>
         </table>

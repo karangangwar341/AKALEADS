@@ -1,51 +1,108 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, Plus, Upload } from "lucide-react";
-import { API_BASE, apiFetch, formatLabel, getToken } from "@/lib/api";
+import { API_BASE, CATEGORY_SUGGESTIONS, apiFetch, formatLabel, getToken } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 
-export default function LeadsPage() {
-  const [leads, setLeads] = useState<any[]>([]);
+function LeadsContent() {
+  const queryClient = useQueryClient();
+  const searchParams = useSearchParams();
   const [search, setSearch] = useState("");
   const [city, setCity] = useState("");
   const [status, setStatus] = useState("");
   const [direction, setDirection] = useState("");
+  const [campaignId, setCampaignId] = useState(searchParams.get("campaign_id") || "");
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [assignTarget, setAssignTarget] = useState("");
   const [showAdd, setShowAdd] = useState(false);
   const [msg, setMsg] = useState("");
   const [form, setForm] = useState({
     business_name: "",
-    specialty: "dermatology",
+    specialty: "school",
     city: "Lucknow",
     website_url: "",
     email: "",
     phone: "",
+    campaign_id: "",
   });
 
-  const load = async () => {
+  useEffect(() => {
+    const param = searchParams.get("campaign_id");
+    if (param !== null) setCampaignId(param);
+  }, [searchParams]);
+
+  const queryStr = (() => {
     const q = new URLSearchParams();
     if (search) q.set("search", search);
     if (city) q.set("city", city);
     if (status) q.set("status", status);
     if (direction) q.set("direction", direction);
-    const data = await apiFetch<any[]>(`/leads?${q.toString()}`);
-    setLeads(data);
+    if (campaignId) q.set("campaign_id", campaignId);
+    return q.toString();
+  })();
+
+  const { data: leads = [] } = useQuery({
+    queryKey: ["leads", queryStr],
+    queryFn: () => apiFetch<any[]>(`/leads?${queryStr}`),
+  });
+
+  const { data: campaigns = [] } = useQuery({
+    queryKey: ["campaigns"],
+    queryFn: () => apiFetch<any[]>("/campaigns"),
+  });
+
+  const refreshAll = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["leads"] }),
+      queryClient.invalidateQueries({ queryKey: ["campaigns"] }),
+    ]);
   };
 
-  useEffect(() => {
-    load().catch(() => {});
-  }, [search, city, status, direction]);
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAll = () => {
+    if (selectedIds.length === leads.length) setSelectedIds([]);
+    else setSelectedIds(leads.map((l) => l.id));
+  };
+
+  const handleBulkAssign = async () => {
+    if (!assignTarget || selectedIds.length === 0) return;
+    setMsg("");
+    try {
+      const res = await apiFetch<any>(`/campaigns/${assignTarget}/leads`, {
+        method: "POST",
+        body: JSON.stringify({ lead_ids: selectedIds }),
+      });
+      setMsg(`Assigned ${res.assigned} prospect(s) to campaign (${res.skipped} already assigned/skipped).`);
+      setSelectedIds([]);
+      await refreshAll();
+    } catch (err: any) {
+      setMsg(err.message);
+    }
+  };
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     setMsg("");
     try {
-      await apiFetch("/leads", { method: "POST", body: JSON.stringify(form) });
+      await apiFetch("/leads", {
+        method: "POST",
+        body: JSON.stringify({
+          ...form,
+          specialty: form.specialty.trim().toLowerCase().replace(/\s+/g, "_") || "general",
+          campaign_id: form.campaign_id || null,
+        }),
+      });
       setShowAdd(false);
-      setForm({ business_name: "", specialty: "dermatology", city: "Lucknow", website_url: "", email: "", phone: "" });
+      setForm({ business_name: "", specialty: "school", city: "Lucknow", website_url: "", email: "", phone: "", campaign_id: "" });
       setMsg("Prospect created with source provenance and initial score.");
-      await load();
+      await refreshAll();
     } catch (err: any) {
       setMsg(err.message);
     }
@@ -57,9 +114,11 @@ export default function LeadsPage() {
     const fd = new FormData();
     fd.append("file", file);
     try {
-      const res = await apiFetch<any>("/leads/import", { method: "POST", body: fd });
-      setMsg(`Imported ${res.created} leads (${res.duplicates} duplicates skipped).`);
-      await load();
+      const qs = campaignId ? `?campaign_id=${encodeURIComponent(campaignId)}` : "";
+      const res = await apiFetch<any>(`/leads/import${qs}`, { method: "POST", body: fd });
+      const assignedNote = campaignId ? `, ${res.assigned_to_campaign ?? 0} assigned to campaign` : "";
+      setMsg(`Imported ${res.created} leads (${res.duplicates} duplicates skipped${assignedNote}).`);
+      await refreshAll();
     } catch (err: any) {
       setMsg(err.message);
     }
@@ -68,13 +127,8 @@ export default function LeadsPage() {
   const handleExport = async () => {
     setMsg("");
     try {
-      const q = new URLSearchParams();
-      if (search) q.set("search", search);
-      if (city) q.set("city", city);
-      if (status) q.set("status", status);
-      if (direction) q.set("direction", direction);
       const token = getToken();
-      const resp = await fetch(`${API_BASE}/leads/export?${q.toString()}`, {
+      const resp = await fetch(`${API_BASE}/leads/export?${queryStr}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         credentials: "include",
       });
@@ -95,7 +149,7 @@ export default function LeadsPage() {
     <div>
       <PageHeader
         title="Prospects"
-        description="Healthcare business database with source provenance, website scores, and lifecycle tracking."
+        description="Unified business database across any industry with campaign assignments, audit scores, and lifecycle tracking."
         actions={
           <>
             <button type="button" onClick={handleExport} className="btn-secondary">
@@ -122,19 +176,17 @@ export default function LeadsPage() {
       {showAdd && (
         <form onSubmit={handleAdd} className="card p-4 mb-4 grid grid-cols-1 md:grid-cols-3 gap-3">
           <div>
-            <label htmlFor="lead-name" className="label">Business name *</label>
+            <label htmlFor="lead-name" className="label">Business / organization name *</label>
             <input id="lead-name" className="input" required value={form.business_name} onChange={(e) => setForm({ ...form, business_name: e.target.value })} />
           </div>
           <div>
-            <label htmlFor="lead-specialty" className="label">Specialty</label>
-            <select id="lead-specialty" className="input" value={form.specialty} onChange={(e) => setForm({ ...form, specialty: e.target.value })}>
-              <option value="dermatology">Dermatology</option>
-              <option value="plastic_surgery">Plastic Surgery</option>
-              <option value="dental">Dental</option>
-              <option value="orthopedics">Orthopedics</option>
-              <option value="ophthalmology">Ophthalmology</option>
-              <option value="cardiology">Cardiology</option>
-            </select>
+            <label htmlFor="lead-specialty" className="label">Category / specialty</label>
+            <input id="lead-specialty" list="lead-category-suggestions" className="input" value={form.specialty} onChange={(e) => setForm({ ...form, specialty: e.target.value })} placeholder="e.g. school, pharmacy, restaurant" />
+            <datalist id="lead-category-suggestions">
+              {CATEGORY_SUGGESTIONS.map((cat) => (
+                <option key={cat} value={cat}>{formatLabel(cat)}</option>
+              ))}
+            </datalist>
           </div>
           <div>
             <label htmlFor="lead-city" className="label">City</label>
@@ -142,7 +194,7 @@ export default function LeadsPage() {
           </div>
           <div>
             <label htmlFor="lead-website" className="label">Website URL</label>
-            <input id="lead-website" className="input" placeholder="https://exampleclinic.com" value={form.website_url} onChange={(e) => setForm({ ...form, website_url: e.target.value })} />
+            <input id="lead-website" className="input" placeholder="https://example.com" value={form.website_url} onChange={(e) => setForm({ ...form, website_url: e.target.value })} />
           </div>
           <div>
             <label htmlFor="lead-email" className="label">Email</label>
@@ -152,7 +204,14 @@ export default function LeadsPage() {
             <label htmlFor="lead-phone" className="label">Phone</label>
             <input id="lead-phone" className="input" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
           </div>
-          <div className="md:col-span-3 flex justify-end gap-2">
+          <div className="md:col-span-2">
+            <label htmlFor="lead-campaign" className="label">Assign to campaign (optional)</label>
+            <select id="lead-campaign" className="input" value={form.campaign_id} onChange={(e) => setForm({ ...form, campaign_id: e.target.value })}>
+              <option value="">No campaign</option>
+              {campaigns.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          </div>
+          <div className="flex items-end justify-end gap-2">
             <button type="button" onClick={() => setShowAdd(false)} className="btn-secondary">Cancel</button>
             <button type="submit" className="btn-primary">Save Prospect</button>
           </div>
@@ -179,8 +238,12 @@ export default function LeadsPage() {
           ))}
         </div>
         <input className="input max-w-xs" placeholder="Search business, email, domain..." value={search} onChange={(e) => setSearch(e.target.value)} />
-        <input className="input max-w-[160px]" placeholder="Filter city" value={city} onChange={(e) => setCity(e.target.value)} />
-        <select className="input max-w-[180px]" value={status} onChange={(e) => setStatus(e.target.value)}>
+        <input className="input max-w-[140px]" placeholder="Filter city" value={city} onChange={(e) => setCity(e.target.value)} />
+        <select className="input max-w-[200px]" value={campaignId} onChange={(e) => setCampaignId(e.target.value)}>
+          <option value="">All campaigns</option>
+          {campaigns.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+        <select className="input max-w-[170px]" value={status} onChange={(e) => setStatus(e.target.value)}>
           <option value="">All statuses</option>
           <option value="discovered">Discovered</option>
           <option value="researching">Researching</option>
@@ -194,14 +257,31 @@ export default function LeadsPage() {
         </select>
       </div>
 
+      {selectedIds.length > 0 && (
+        <div className="mb-3 card px-3 py-2 flex flex-wrap items-center justify-between gap-2 bg-brand-50/40 border-teal-200">
+          <span className="text-xs font-medium text-brand-800">{selectedIds.length} prospect(s) selected</span>
+          <div className="flex items-center gap-2">
+            <select className="input py-1 text-xs max-w-[220px]" value={assignTarget} onChange={(e) => setAssignTarget(e.target.value)}>
+              <option value="">Select campaign...</option>
+              {campaigns.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+            <button type="button" onClick={handleBulkAssign} disabled={!assignTarget} className="btn-primary text-xs py-1.5 px-3">
+              Assign to Campaign
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="card overflow-x-auto">
         <table className="w-full text-sm text-left">
           <thead className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600 uppercase">
             <tr>
+              <th className="px-3 py-2.5 w-8">
+                <input type="checkbox" checked={leads.length > 0 && selectedIds.length === leads.length} onChange={toggleSelectAll} />
+              </th>
               <th className="px-4 py-2.5">Business</th>
               <th className="px-4 py-2.5">Channel</th>
-              <th className="px-4 py-2.5">Priority</th>
-              <th className="px-4 py-2.5">Specialty</th>
+              <th className="px-4 py-2.5">Category</th>
               <th className="px-4 py-2.5">City</th>
               <th className="px-4 py-2.5 text-right">Audit</th>
               <th className="px-4 py-2.5 text-right">Score</th>
@@ -211,11 +291,21 @@ export default function LeadsPage() {
           <tbody className="divide-y divide-slate-100">
             {leads.map((l) => (
               <tr key={l.id} className="hover:bg-slate-50">
+                <td className="px-3 py-2.5">
+                  <input type="checkbox" checked={selectedIds.includes(l.id)} onChange={() => toggleSelect(l.id)} />
+                </td>
                 <td className="px-4 py-2.5">
                   <Link href={`/leads/${l.id}`} className="font-medium text-slate-900 hover:text-brand-700">
                     {l.business_name}
                   </Link>
-                  <div className="text-[11px] text-slate-500">{l.source}{l.utm_source ? ` · utm:${l.utm_source}` : ""}</div>
+                  <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                    <span className="text-[11px] text-slate-500">{l.source}{l.utm_source ? ` · utm:${l.utm_source}` : ""}</span>
+                    {(l.campaigns || []).map((c: any) => (
+                      <span key={c.id} className="text-[10px] rounded bg-brand-50 border border-teal-200 px-1.5 py-0.5 text-brand-700">
+                        {c.name}
+                      </span>
+                    ))}
+                  </div>
                 </td>
                 <td className="px-4 py-2.5">
                   <span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium border ${
@@ -226,7 +316,6 @@ export default function LeadsPage() {
                     {formatLabel(l.direction || "outbound")}
                   </span>
                 </td>
-                <td className="px-4 py-2.5"><StatusBadge value={l.priority || "medium"} /></td>
                 <td className="px-4 py-2.5 text-slate-600">{formatLabel(l.specialty)}</td>
                 <td className="px-4 py-2.5 text-slate-600">{l.city || "—"}</td>
                 <td className="px-4 py-2.5 text-right tabular-nums text-slate-700">{l.audit_score != null ? `${l.audit_score}` : "—"}</td>
@@ -241,5 +330,13 @@ export default function LeadsPage() {
         </table>
       </div>
     </div>
+  );
+}
+
+export default function LeadsPage() {
+  return (
+    <Suspense fallback={<div className="text-sm text-slate-500 p-4">Loading prospects…</div>}>
+      <LeadsContent />
+    </Suspense>
   );
 }

@@ -25,6 +25,8 @@ from database.models import (
     AgentRun,
     AgentStep,
     AuditLog,
+    Campaign,
+    CampaignLead,
     Contact,
     Conversation,
     DiscoveryJob,
@@ -52,7 +54,11 @@ from config import get_settings
 router = APIRouter(tags=["leads", "discovery"])
 
 
-def _serialize_lead(lead: Lead, include_relations: bool = False) -> dict[str, Any]:
+def _serialize_lead(
+    lead: Lead,
+    include_relations: bool = False,
+    campaigns_map: dict[str, list[dict[str, str]]] | None = None,
+) -> dict[str, Any]:
     data: dict[str, Any] = {
         "id": str(lead.id),
         "business_name": lead.business_name,
@@ -80,6 +86,7 @@ def _serialize_lead(lead: Lead, include_relations: bool = False) -> dict[str, An
         "last_contacted_at": lead.last_contacted_at.isoformat() if lead.last_contacted_at else None,
         "next_follow_up_at": lead.next_follow_up_at.isoformat() if lead.next_follow_up_at else None,
         "tags": [t.name for t in (lead.tags or [])],
+        "campaigns": campaigns_map.get(str(lead.id), []) if campaigns_map is not None else [],
         "audit_score": lead.audit_score,
         "opportunity_score": lead.opportunity_score,
         "score_breakdown": lead.score_breakdown,
@@ -131,6 +138,48 @@ def _serialize_lead(lead: Lead, include_relations: bool = False) -> dict[str, An
     return data
 
 
+def _load_campaigns_map(db: Session, lead_ids: list[UUID]) -> dict[str, list[dict[str, str]]]:
+    if not lead_ids:
+        return {}
+    rows = db.execute(
+        select(CampaignLead.lead_id, Campaign.id, Campaign.name, Campaign.status)
+        .join(Campaign, Campaign.id == CampaignLead.campaign_id)
+        .where(CampaignLead.lead_id.in_(lead_ids))
+    ).all()
+    mapping: dict[str, list[dict[str, str]]] = {}
+    for lead_id, camp_id, camp_name, camp_status in rows:
+        mapping.setdefault(str(lead_id), []).append({
+            "id": str(camp_id),
+            "name": camp_name,
+            "status": camp_status,
+        })
+    return mapping
+
+
+def _ensure_campaign_exists(db: Session, campaign_id: UUID | None) -> Campaign | None:
+    if campaign_id is None:
+        return None
+    camp = db.get(Campaign, campaign_id)
+    if not camp:
+        raise NotFoundError("Campaign", str(campaign_id))
+    return camp
+
+
+def _attach_lead_to_campaign(db: Session, camp: Campaign | None, lead: Lead) -> bool:
+    if camp is None:
+        return False
+    exists = db.scalar(
+        select(CampaignLead.id).where(
+            CampaignLead.campaign_id == camp.id,
+            CampaignLead.lead_id == lead.id,
+        )
+    )
+    if exists:
+        return False
+    db.add(CampaignLead(campaign_id=camp.id, lead_id=lead.id, stage=lead.status))
+    return True
+
+
 def _find_duplicate_lead(db: Session, name: str, domain: str, phone: str, city: str) -> Lead | None:
     norm_name = normalize_business_name(name)
     norm_phone = normalize_phone(phone)
@@ -149,7 +198,7 @@ def _find_duplicate_lead(db: Session, name: str, domain: str, phone: str, city: 
 
 class LeadCreate(BaseModel):
     business_name: str = Field(min_length=2, max_length=255)
-    business_type: str = "clinic"
+    business_type: str = "business"
     specialty: str = "general"
     city: str = ""
     state: str = "Uttar Pradesh"
@@ -160,6 +209,7 @@ class LeadCreate(BaseModel):
     source: str = "manual"
     verified: bool = False
     notes: str = ""
+    campaign_id: UUID | None = None
 
 
 class LeadUpdate(BaseModel):
@@ -191,7 +241,7 @@ class DiscoverySearchRequest(BaseModel):
     provider: str = "openstreetmap"
     query: str = Field(min_length=2)
     location: str = Field(min_length=2)
-    specialty: str = "dermatology"
+    specialty: str = "general"
     limit: int = Field(default=10, ge=1, le=30)
     campaign_id: UUID | None = None
 
@@ -205,6 +255,7 @@ def list_leads(
     direction: str | None = Query(default=None),
     priority: str | None = Query(default=None),
     assignee_id: UUID | None = Query(default=None),
+    campaign_id: UUID | None = Query(default=None),
     has_website: bool | None = Query(default=None),
     min_score: float | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
@@ -213,6 +264,9 @@ def list_leads(
     _: User = Depends(get_current_user),
 ):
     stmt = select(Lead)
+    if campaign_id:
+        linked_ids = select(CampaignLead.lead_id).where(CampaignLead.campaign_id == campaign_id)
+        stmt = stmt.where(Lead.id.in_(linked_ids))
     if search:
         pattern = f"%{search.strip()}%"
         stmt = stmt.where(or_(Lead.business_name.ilike(pattern), Lead.city.ilike(pattern), Lead.specialty.ilike(pattern), Lead.website_domain.ilike(pattern), Lead.email.ilike(pattern)))
@@ -237,14 +291,16 @@ def list_leads(
 
     all_matching = db.scalars(stmt.order_by(Lead.opportunity_score.desc().nulls_last(), Lead.created_at.desc())).all()
     page = all_matching[offset: offset + limit]
+    camp_map = _load_campaigns_map(db, [l.id for l in page])
     return success_response(
-        [_serialize_lead(l) for l in page],
+        [_serialize_lead(l, campaigns_map=camp_map) for l in page],
         meta={"total": len(all_matching), "limit": limit, "offset": offset},
     )
 
 
 @router.post("/leads", status_code=201)
 def create_lead(payload: LeadCreate, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "sales"))):
+    camp = _ensure_campaign_exists(db, payload.campaign_id)
     url = normalize_url(payload.website_url)
     domain = extract_domain(url)
     dup = _find_duplicate_lead(db, payload.business_name, domain, payload.phone, payload.city)
@@ -278,12 +334,13 @@ def create_lead(payload: LeadCreate, db: Session = Depends(get_db), user: User =
     )
     db.add(lead)
     db.flush()
+    _attach_lead_to_campaign(db, camp, lead)
     db.add(LeadSource(lead_id=lead.id, provider=payload.source, external_id=f"manual-{lead.id}", source_url=url))
     db.add(DomainEventOutbox(event_type="lead.discovered", aggregate_id=str(lead.id), payload={"business_name": lead.business_name}))
     db.add(AuditLog(actor_email=user.email, action="lead.created", resource_type="lead", resource_id=str(lead.id)))
     db.commit()
     db.refresh(lead)
-    return success_response(_serialize_lead(lead, include_relations=True))
+    return success_response(_serialize_lead(lead, include_relations=True, campaigns_map=_load_campaigns_map(db, [lead.id])))
 
 
 def _csv_safe(value: Any) -> str:
@@ -301,10 +358,14 @@ def export_leads_csv(
     specialty: str | None = Query(default=None),
     status: str | None = Query(default=None),
     direction: str | None = Query(default=None),
+    campaign_id: UUID | None = Query(default=None),
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
     stmt = select(Lead).order_by(Lead.opportunity_score.desc().nulls_last(), Lead.created_at.desc())
+    if campaign_id:
+        linked_ids = select(CampaignLead.lead_id).where(CampaignLead.campaign_id == campaign_id)
+        stmt = stmt.where(Lead.id.in_(linked_ids))
     if search:
         term = f"%{search.strip()}%"
         stmt = stmt.where(or_(Lead.business_name.ilike(term), Lead.city.ilike(term), Lead.website_domain.ilike(term), Lead.email.ilike(term)))
@@ -346,7 +407,7 @@ def get_lead(lead_id: UUID, db: Session = Depends(get_db), _: User = Depends(get
     lead = db.get(Lead, lead_id)
     if not lead:
         raise NotFoundError("Lead", str(lead_id))
-    data = _serialize_lead(lead, include_relations=True)
+    data = _serialize_lead(lead, include_relations=True, campaigns_map=_load_campaigns_map(db, [lead.id]))
     data["activities"] = [
         {"id": str(a.id), "activity_type": a.activity_type, "summary": a.summary, "actor_name": a.actor_name, "created_at": a.created_at.isoformat()}
         for a in db.scalars(select(Activity).where(Activity.lead_id == lead.id).order_by(Activity.created_at.desc())).all()
@@ -439,7 +500,13 @@ def update_lead(lead_id: UUID, payload: LeadUpdate, db: Session = Depends(get_db
 
 
 @router.post("/leads/import")
-async def import_leads_csv(file: UploadFile = File(...), db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "sales"))):
+async def import_leads_csv(
+    file: UploadFile = File(...),
+    campaign_id: UUID | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "sales")),
+):
+    camp = _ensure_campaign_exists(db, campaign_id)
     if not (file.filename or "").lower().endswith(".csv"):
         raise AppError("INVALID_FILE", "Only CSV files are supported for lead import", 400)
     raw = await file.read(2_000_001)
@@ -453,6 +520,7 @@ async def import_leads_csv(file: UploadFile = File(...), db: Session = Depends(g
     created = 0
     duplicates = 0
     skipped = 0
+    assigned = 0
     for idx, row in enumerate(reader):
         if idx >= 1000:
             raise AppError("TOO_MANY_ROWS", "CSV import is capped at 1,000 rows per batch", 400)
@@ -464,8 +532,11 @@ async def import_leads_csv(file: UploadFile = File(...), db: Session = Depends(g
         domain = extract_domain(url)
         city = (row.get("city") or "").strip()
         phone = (row.get("phone") or "").strip()
-        if _find_duplicate_lead(db, name, domain, phone, city):
+        dup = _find_duplicate_lead(db, name, domain, phone, city)
+        if dup:
             duplicates += 1
+            if _attach_lead_to_campaign(db, camp, dup):
+                assigned += 1
             continue
         spec = (row.get("specialty") or "general").strip().lower().replace(" ", "_")
         email = (row.get("email") or "").strip().lower()
@@ -473,7 +544,7 @@ async def import_leads_csv(file: UploadFile = File(...), db: Session = Depends(g
         lead = Lead(
             business_name=name,
             normalized_name=normalize_business_name(name),
-            business_type=(row.get("business_type") or "clinic").strip(),
+            business_type=(row.get("business_type") or "business").strip(),
             specialty=spec,
             city=city,
             state=(row.get("state") or "Uttar Pradesh").strip(),
@@ -489,15 +560,18 @@ async def import_leads_csv(file: UploadFile = File(...), db: Session = Depends(g
         )
         db.add(lead)
         db.flush()
+        if _attach_lead_to_campaign(db, camp, lead):
+            assigned += 1
         db.add(LeadSource(lead_id=lead.id, provider="manual_csv", external_id=f"csv-{lead.id}", raw_reference=dict(row)))
         created += 1
-    db.add(AuditLog(actor_email=user.email, action="leads.imported", resource_type="lead", details={"created": created, "duplicates": duplicates, "skipped": skipped}))
+    db.add(AuditLog(actor_email=user.email, action="leads.imported", resource_type="lead", details={"created": created, "duplicates": duplicates, "skipped": skipped, "assigned": assigned}))
     db.commit()
-    return success_response({"created": created, "duplicates": duplicates, "skipped": skipped})
+    return success_response({"created": created, "duplicates": duplicates, "skipped": skipped, "assigned_to_campaign": assigned})
 
 
 @router.post("/discovery/search")
 async def run_discovery(payload: DiscoverySearchRequest, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    camp = _ensure_campaign_exists(db, payload.campaign_id)
     settings = get_settings()
     if payload.provider == "google_places":
         provider = GooglePlacesProvider(api_key=settings.google_places_api_key)
@@ -516,11 +590,15 @@ async def run_discovery(payload: DiscoverySearchRequest, db: Session = Depends(g
     records = await provider.search(payload.query, payload.location, payload.specialty, payload.limit)
     created = 0
     duplicates = 0
+    assigned = 0
     for rec in records:
         url = normalize_url(rec.website_url)
         domain = extract_domain(url)
-        if _find_duplicate_lead(db, rec.business_name, domain, rec.phone, rec.city):
+        dup = _find_duplicate_lead(db, rec.business_name, domain, rec.phone, rec.city)
+        if dup:
             duplicates += 1
+            if _attach_lead_to_campaign(db, camp, dup):
+                assigned += 1
             continue
         opp, brk = calculate_opportunity_score(
             specialty=rec.specialty, city=rec.city, website_url=url, has_email=bool(rec.email), has_phone=bool(rec.phone)
@@ -546,6 +624,8 @@ async def run_discovery(payload: DiscoverySearchRequest, db: Session = Depends(g
         )
         db.add(lead)
         db.flush()
+        if _attach_lead_to_campaign(db, camp, lead):
+            assigned += 1
         db.add(LeadSource(
             lead_id=lead.id,
             provider=rec.provider,
@@ -569,7 +649,7 @@ async def run_discovery(payload: DiscoverySearchRequest, db: Session = Depends(g
     )
     db.add(job)
     db.add(ProviderUsage(provider_name=payload.provider, operation="search", campaign_id=payload.campaign_id, units_consumed=float(len(records) or 1), estimated_cost=0.0))
-    db.add(AuditLog(actor_email=user.email, action="discovery.search", resource_type="discovery_job", details={"query": payload.query, "location": payload.location, "created": created}))
+    db.add(AuditLog(actor_email=user.email, action="discovery.search", resource_type="discovery_job", details={"query": payload.query, "location": payload.location, "created": created, "assigned": assigned}))
     db.commit()
     db.refresh(job)
     return success_response({
@@ -578,9 +658,11 @@ async def run_discovery(payload: DiscoverySearchRequest, db: Session = Depends(g
         "query": job.query,
         "location": job.location,
         "status": job.status,
+        "campaign_id": str(job.campaign_id) if job.campaign_id else None,
         "discovered_count": job.discovered_count,
         "created_count": job.created_count,
         "duplicate_count": job.duplicate_count,
+        "assigned_to_campaign": assigned,
     })
 
 
@@ -603,6 +685,7 @@ async def run_nl_discovery(
     plain-language prompt -> ICP & queries -> multi-provider fan-out (Exa + Apify + Google Places
     + Overpass) -> automatic DuckDuckGo fallback if sparse -> dedupe/rank -> persist with provenance.
     """
+    camp = _ensure_campaign_exists(db, payload.campaign_id)
     orch = run_discovery_orchestrator(
         payload.prompt,
         requested_provider=payload.provider,
@@ -624,11 +707,15 @@ async def run_nl_discovery(
 
     total_created = 0
     total_dups = max(0, orch["raw_count"] - len(orch["records"]))
+    total_assigned = 0
     for rec in orch["records"]:
         url = normalize_url(rec.get("website_url") or "")
         domain = extract_domain(url)
-        if _find_duplicate_lead(db, rec["business_name"], domain, rec.get("phone") or "", rec.get("city") or orch["primary_city"]):
+        dup = _find_duplicate_lead(db, rec["business_name"], domain, rec.get("phone") or "", rec.get("city") or orch["primary_city"])
+        if dup:
             total_dups += 1
+            if _attach_lead_to_campaign(db, camp, dup):
+                total_assigned += 1
             continue
         opp, brk = calculate_opportunity_score(
             specialty=rec.get("specialty") or orch["primary_specialty"],
@@ -640,7 +727,7 @@ async def run_nl_discovery(
         lead = Lead(
             business_name=rec["business_name"],
             normalized_name=normalize_business_name(rec["business_name"]),
-            business_type=rec.get("business_type", "clinic"),
+            business_type=rec.get("business_type", "business"),
             specialty=rec.get("specialty") or orch["primary_specialty"],
             city=rec.get("city") or orch["primary_city"],
             state=rec.get("state", ""),
@@ -658,6 +745,8 @@ async def run_nl_discovery(
         )
         db.add(lead)
         db.flush()
+        if _attach_lead_to_campaign(db, camp, lead):
+            total_assigned += 1
         db.add(LeadSource(
             lead_id=lead.id,
             provider=rec.get("provider", "openstreetmap"),
@@ -685,7 +774,7 @@ async def run_nl_discovery(
         actor_email=user.email,
         action="discovery.nl_search",
         resource_type="discovery_job",
-        details={"prompt": payload.prompt[:160], "providers": orch["providers_used"], "created": total_created},
+        details={"prompt": payload.prompt[:160], "providers": orch["providers_used"], "created": total_created, "assigned": total_assigned},
     ))
     db.commit()
     db.refresh(job)
@@ -697,20 +786,30 @@ async def run_nl_discovery(
         "plan": orch["plan"],
         "model": orch["model"],
         "queries_executed": orch["queries_executed"],
+        "campaign_id": str(job.campaign_id) if job.campaign_id else None,
         "discovered_count": orch["raw_count"],
         "created_count": total_created,
         "duplicate_count": total_dups,
+        "assigned_to_campaign": total_assigned,
     })
 
 
 @router.get("/discovery/jobs")
 def list_discovery_jobs(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     jobs = db.scalars(select(DiscoveryJob).order_by(DiscoveryJob.created_at.desc()).limit(30)).all()
+    camp_ids = {j.campaign_id for j in jobs if j.campaign_id}
+    camp_names = (
+        {c.id: c.name for c in db.scalars(select(Campaign).where(Campaign.id.in_(camp_ids))).all()}
+        if camp_ids
+        else {}
+    )
     return success_response([
         {
             "id": str(j.id), "provider": j.provider, "query": j.query, "location": j.location,
             "specialty": j.specialty, "status": j.status, "discovered_count": j.discovered_count,
             "created_count": j.created_count, "duplicate_count": j.duplicate_count,
+            "campaign_id": str(j.campaign_id) if j.campaign_id else None,
+            "campaign_name": camp_names.get(j.campaign_id) if j.campaign_id else None,
             "created_at": j.created_at.isoformat(),
         }
         for j in jobs

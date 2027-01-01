@@ -22,23 +22,28 @@ router = APIRouter(tags=["campaigns"])
 class CampaignCreate(BaseModel):
     name: str = Field(min_length=3, max_length=255)
     description: str = ""
-    target_industry: str = "healthcare"
+    target_industry: str = "general"
     target_cities: list[str] = Field(default_factory=lambda: ["Lucknow"])
-    specialties: list[str] = Field(default_factory=lambda: ["dermatology"])
-    service_offering: str = "Doctor & Clinic Website Development"
-    qualification_criteria: dict = Field(default_factory=lambda: {"min_opportunity_score": 65})
+    specialties: list[str] = Field(default_factory=lambda: ["general"])
+    service_offering: str = "Website & Custom Software Development"
+    qualification_criteria: dict = Field(default_factory=lambda: {"min_opportunity_score": 60})
     daily_limit: int = Field(default=15, ge=1, le=200)
-    budget_inr: float = Field(default=5000.0, ge=0)
+    budget_inr: float = Field(default=0.0, ge=0)
 
 
 class CampaignUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=3, max_length=255)
     description: str | None = None
+    target_industry: str | None = None
     target_cities: list[str] | None = None
     specialties: list[str] | None = None
     daily_limit: int | None = Field(default=None, ge=1, le=200)
     budget_inr: float | None = Field(default=None, ge=0)
     service_offering: str | None = None
+
+
+class CampaignLeadAssignRequest(BaseModel):
+    lead_ids: list[UUID] = Field(min_length=1, max_length=100)
 
 
 def _serialize_campaign(c: Campaign, db: Session) -> dict:
@@ -116,6 +121,8 @@ def update_campaign(
         camp.name = payload.name.strip()
     if payload.description is not None:
         camp.description = payload.description.strip()
+    if payload.target_industry is not None:
+        camp.target_industry = payload.target_industry.strip().lower().replace(" ", "_") or "general"
     if payload.target_cities is not None:
         camp.target_cities = [c.strip() for c in payload.target_cities if c.strip()]
     if payload.specialties is not None:
@@ -268,6 +275,111 @@ def list_campaign_leads(campaign_id: UUID, db: Session = Depends(get_db), _: Use
     return success_response(items)
 
 
+@router.post("/campaigns/{campaign_id}/leads")
+def assign_specific_leads(
+    campaign_id: UUID,
+    payload: CampaignLeadAssignRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "sales")),
+):
+    """Explicitly assign selected prospect IDs to a campaign."""
+    camp = db.get(Campaign, campaign_id)
+    if not camp:
+        raise NotFoundError("Campaign", str(campaign_id))
+    existing_ids = {
+        cl.lead_id for cl in db.scalars(select(CampaignLead).where(CampaignLead.campaign_id == camp.id)).all()
+    }
+    assigned = 0
+    skipped = 0
+    for lid in payload.lead_ids:
+        if lid in existing_ids:
+            skipped += 1
+            continue
+        lead = db.get(Lead, lid)
+        if not lead or lead.status in {"suppressed", "duplicate", "invalid"}:
+            skipped += 1
+            continue
+        db.add(CampaignLead(campaign_id=camp.id, lead_id=lead.id, stage=lead.status))
+        existing_ids.add(lead.id)
+        assigned += 1
+    db.add(AuditLog(
+        actor_email=user.email,
+        action="campaign.leads_assigned_manual",
+        resource_type="campaign",
+        resource_id=str(camp.id),
+        details={"assigned": assigned, "skipped": skipped},
+    ))
+    db.commit()
+    return success_response({"campaign_id": str(camp.id), "assigned": assigned, "skipped": skipped})
+
+
+@router.delete("/campaigns/{campaign_id}/leads/{lead_id}")
+def unassign_lead_from_campaign(
+    campaign_id: UUID,
+    lead_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "sales")),
+):
+    link = db.scalar(
+        select(CampaignLead).where(
+            CampaignLead.campaign_id == campaign_id,
+            CampaignLead.lead_id == lead_id,
+        )
+    )
+    if not link:
+        raise NotFoundError("CampaignLead", f"{campaign_id}:{lead_id}")
+    db.delete(link)
+    db.add(AuditLog(
+        actor_email=user.email,
+        action="campaign.lead_unassigned",
+        resource_type="campaign",
+        resource_id=str(campaign_id),
+        details={"lead_id": str(lead_id)},
+    ))
+    db.commit()
+    return success_response({"campaign_id": str(campaign_id), "lead_id": str(lead_id), "removed": True})
+
+
+@router.post("/campaigns/{campaign_id}/discover-and-run")
+def discover_and_run_campaign(
+    campaign_id: UUID,
+    max_discovery: int = 6,
+    max_leads: int = 5,
+    skip_live_crawl: bool = False,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "sales")),
+):
+    """Discover new matching prospects for this campaign, assign them, and run a bounded pipeline batch."""
+    camp = db.get(Campaign, campaign_id)
+    if not camp:
+        raise NotFoundError("Campaign", str(campaign_id))
+    from workers.tasks import discover_for_campaign, run_campaign_batch
+
+    disc_summary = discover_for_campaign(
+        db,
+        camp.id,
+        max_discovery=max(1, min(int(max_discovery), 15)),
+    )
+    batch_summary = (
+        run_campaign_batch(db, camp.id, max_leads=max(1, min(int(max_leads), 20)), skip_live_crawl=skip_live_crawl)
+        if camp.status == CampaignStatus.ACTIVE.value
+        else {"status": f"ignored_{camp.status}", "processed": 0, "skipped": 0, "remaining_quota": camp.daily_limit}
+    )
+    db.add(AuditLog(
+        actor_email=user.email,
+        action="campaign.discover_and_run",
+        resource_type="campaign",
+        resource_id=str(camp.id),
+        details={"discovered_added": disc_summary["discovered_added"], "assigned": disc_summary["assigned_to_campaign"], "processed": batch_summary["processed"]},
+    ))
+    db.commit()
+    return success_response({
+        "campaign_id": str(camp.id),
+        "discovery": disc_summary,
+        "batch": batch_summary,
+    })
+
+
 @router.post("/campaigns/{campaign_id}/assign-leads")
 def auto_assign_matching_leads(campaign_id: UUID, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "sales"))):
     """Deterministically assign qualified, non-suppressed leads matching campaign targeting rules."""
@@ -276,7 +388,7 @@ def auto_assign_matching_leads(campaign_id: UUID, db: Session = Depends(get_db),
         raise NotFoundError("Campaign", str(campaign_id))
 
     cities = {c.lower().strip() for c in (camp.target_cities or []) if c}
-    specs = {s.lower().strip().replace(" ", "_") for s in (camp.specialties or []) if s}
+    specs = {s.lower().strip().replace(" ", "_") for s in (camp.specialties or []) if s and s.lower().strip() != "general"}
     criteria = camp.qualification_criteria or {}
     min_score = float(criteria.get("min_opportunity_score", 0))
     require_verified = bool(criteria.get("require_verified_contact", False))
@@ -298,7 +410,8 @@ def auto_assign_matching_leads(campaign_id: UUID, db: Session = Depends(get_db),
             continue
         if cities and lead.city.lower().strip() not in cities:
             continue
-        if specs and lead.specialty.lower().strip().replace(" ", "_") not in specs:
+        lead_spec = (lead.specialty or "").lower().strip().replace(" ", "_")
+        if specs and not any(s == lead_spec or s in lead_spec or lead_spec in s for s in specs):
             continue
         if (lead.opportunity_score or 0) < min_score:
             continue

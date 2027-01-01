@@ -65,7 +65,7 @@ _DIRECTORY_HOST_KEYWORDS = ("directory", "yellowpages", "listings", "catalog", "
 
 def _matches_business_name(business_name: str, url: str, title: str) -> bool:
     """Require a meaningful token from business_name in the domain or page title to avoid random directories."""
-    stop = {"the", "and", "clinic", "hospital", "center", "centre", "care", "health", "healthcare", "medical", "doctor", "doctors", "india", "dr"}
+    stop = {"the", "and", "clinic", "hospital", "center", "centre", "care", "health", "healthcare", "medical", "doctor", "doctors", "school", "college", "academy", "institute", "restaurant", "hotel", "salon", "store", "shop", "india", "dr", "pvt", "ltd", "llp"}
     tokens = [t for t in business_name.lower().replace("-", " ").split() if len(t) >= 3 and t not in stop]
     if not tokens:
         return True
@@ -135,7 +135,7 @@ def search_web(query: str, *, max_results: int = 5, timeout: int = 10) -> list[d
 
 
 def find_official_website(business_name: str, city: str, specialty: str = "") -> str | None:
-    """Locate a clinic's likely official domain while filtering out aggregator directories."""
+    """Locate a business's likely official domain while filtering out aggregator directories."""
     if not business_name.strip():
         return None
     spec_hint = specialty.replace("_", " ").strip()

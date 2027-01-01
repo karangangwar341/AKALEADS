@@ -167,6 +167,48 @@ const LABEL_OVERRIDES: Record<string, string> = {
   google_places: "Google Places",
 };
 
+export const INDUSTRY_SUGGESTIONS = [
+  "education",
+  "healthcare",
+  "hospitality",
+  "retail",
+  "real_estate",
+  "beauty_fitness",
+  "professional_services",
+  "manufacturing",
+  "logistics",
+  "general",
+] as const;
+
+export const CATEGORY_SUGGESTIONS = [
+  "school",
+  "preschool",
+  "college",
+  "coaching",
+  "pharmacy",
+  "dermatology",
+  "dental",
+  "plastic_surgery",
+  "orthopedics",
+  "ophthalmology",
+  "cardiology",
+  "restaurant",
+  "cafe",
+  "hotel",
+  "salon",
+  "gym",
+  "real_estate",
+  "interior_design",
+  "supermarket",
+  "jewellery",
+  "electronics",
+  "retail",
+  "law_firm",
+  "accounting",
+  "logistics",
+  "manufacturing",
+] as const;
+
 export function formatLabel(value: string | null | undefined): string {
   if (!value) return "—";
   const key = value.toLowerCase();

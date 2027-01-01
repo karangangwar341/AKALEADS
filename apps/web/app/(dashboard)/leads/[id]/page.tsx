@@ -13,6 +13,8 @@ export default function LeadDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [lead, setLead] = useState<any>(null);
   const [users, setUsers] = useState<any[]>([]);
+  const [campaigns, setCampaigns] = useState<any[]>([]);
+  const [assignCampaignId, setAssignCampaignId] = useState("");
   const [tab, setTab] = useState<(typeof TABS)[number]>("Overview");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
@@ -20,10 +22,42 @@ export default function LeadDetailPage() {
   const [tagInput, setTagInput] = useState("");
 
   const load = async () => {
-    const [d, u] = await Promise.all([apiFetch(`/leads/${id}`), apiFetch<any[]>("/users/options").catch(() => [])]);
+    const [d, u, c] = await Promise.all([
+      apiFetch(`/leads/${id}`),
+      apiFetch<any[]>("/users/options").catch(() => []),
+      apiFetch<any[]>("/campaigns").catch(() => []),
+    ]);
     setLead(d);
     setUsers(u);
+    setCampaigns(c);
     setTagInput((d.tags || []).join(", "));
+  };
+
+  const assignToCampaign = async () => {
+    if (!assignCampaignId) return;
+    setNote("");
+    try {
+      await apiFetch(`/campaigns/${assignCampaignId}/leads`, {
+        method: "POST",
+        body: JSON.stringify({ lead_ids: [id] }),
+      });
+      setAssignCampaignId("");
+      setNote("Prospect assigned to campaign.");
+      await load();
+    } catch (e: any) {
+      setNote(e.message);
+    }
+  };
+
+  const removeFromCampaign = async (cid: string) => {
+    setNote("");
+    try {
+      await apiFetch(`/campaigns/${cid}/leads/${id}`, { method: "DELETE" });
+      setNote("Prospect removed from campaign.");
+      await load();
+    } catch (e: any) {
+      setNote(e.message);
+    }
   };
 
   const addNote = async (e: React.FormEvent) => {
@@ -169,6 +203,29 @@ export default function LeadDetailPage() {
               <div className="flex gap-1.5">
                 <input className="input py-1.5 text-xs" value={tagInput} onChange={(e) => setTagInput(e.target.value)} placeholder="school-erp, hot-lead" />
                 <button type="button" onClick={saveTags} className="btn-secondary text-xs py-1.5 px-2.5">Save</button>
+              </div>
+            </div>
+            <div className="border-t border-slate-100 pt-2 space-y-1.5">
+              <label className="label">Campaigns</label>
+              <div className="flex flex-wrap gap-1.5">
+                {(lead.campaigns || []).map((c: any) => (
+                  <span key={c.id} className="inline-flex items-center gap-1 rounded bg-brand-50 border border-teal-200 px-2 py-0.5 text-[11px] text-brand-700">
+                    {c.name}
+                    <button type="button" onClick={() => removeFromCampaign(c.id)} className="hover:text-red-600 font-semibold" title="Remove from campaign">×</button>
+                  </span>
+                ))}
+                {(!lead.campaigns || lead.campaigns.length === 0) && (
+                  <span className="text-xs text-slate-500">Not assigned to any campaign.</span>
+                )}
+              </div>
+              <div className="flex gap-1.5">
+                <select className="input py-1.5 text-xs" value={assignCampaignId} onChange={(e) => setAssignCampaignId(e.target.value)}>
+                  <option value="">Add to campaign...</option>
+                  {campaigns.filter((c) => !(lead.campaigns || []).some((lc: any) => lc.id === c.id)).map((c) => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
+                  ))}
+                </select>
+                <button type="button" onClick={assignToCampaign} disabled={!assignCampaignId} className="btn-secondary text-xs py-1.5 px-2.5">Add</button>
               </div>
             </div>
             <div className="border-t border-slate-100 pt-2 space-y-1.5">

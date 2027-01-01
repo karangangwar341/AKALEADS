@@ -156,21 +156,146 @@ def process_active_campaigns_task(self=None):
     return {"campaigns_checked": len(summaries), "summaries": summaries}
 
 
-def run_autonomous_growth_cycle(db, *, max_discovery_per_campaign: int = 6) -> dict:
+def _build_campaign_discovery_prompt(camp) -> tuple[str, str, str]:
+    city = (camp.target_cities or ["Lucknow"])[0]
+    industry_raw = (camp.target_industry or "general").strip().lower().replace("_", " ")
+    spec = (camp.specialties or [industry_raw or "general"])[0]
+    spec_label = spec.replace("_", " ").strip()
+    if spec_label == "pharmacy":
+        target_phrase = "pharmacies and medical stores"
+    elif spec_label in ("general", "", "business", "all"):
+        target_phrase = industry_raw if industry_raw not in ("general", "", "all") else "businesses"
+    elif industry_raw and industry_raw not in ("general", "all", "business", "other") and industry_raw not in spec_label:
+        target_phrase = f"{spec_label} ({industry_raw})"
+    else:
+        target_phrase = spec_label
+    prompt = f"Find {target_phrase} in {city} that need {camp.service_offering}"
+    return prompt, city, spec
+
+
+def discover_for_campaign(db, campaign_id: UUID, *, max_discovery: int = 6) -> dict:
     """
-    Self-running Explee-style growth cycle orchestrated by LangGraph:
-    For each active campaign:
-      1) If unassigned/eligible pool is below daily_limit, run multi-provider LangGraph Discovery
-         (Exa + Apify + Google Places + Overpass + ddgs fallback).
-      2) Deduplicate, score, and auto-assign newly discovered leads to the campaign.
-      3) Run checkpointed LangGraph prospect_intelligence_pipeline (Crawl4AI + ddgs + OpenAI)
-         up to campaign.daily_limit, pausing at interrupt() in the Approval Center (never auto-sends).
+    Run multi-provider LangGraph Discovery for a specific campaign, deduplicate,
+    score, and attach both newly created and matching existing leads to CampaignLead.
     """
-    from sqlalchemy import func, select
+    from sqlalchemy import select
     from ai.graphs.discovery_graph import run_discovery_orchestrator
     from ai.services.scoring import calculate_opportunity_score
     from database.models import Campaign, CampaignLead, DiscoveryJob, Lead, LeadSource
     from integrations.business_data.normalizer import extract_domain, normalize_business_name, normalize_phone, normalize_url
+
+    camp = db.get(Campaign, campaign_id)
+    if not camp:
+        return {"campaign_id": str(campaign_id), "status": "not_found", "discovered_added": 0, "assigned_to_campaign": 0, "raw_count": 0}
+
+    prompt, city, spec = _build_campaign_discovery_prompt(camp)
+    disc = run_discovery_orchestrator(
+        prompt,
+        requested_provider="auto",
+        limit_per_query=max_discovery,
+        campaign_id=str(camp.id),
+    )
+
+    discovered_added = 0
+    assigned = 0
+    for rec in disc["records"]:
+        url = normalize_url(rec.get("website_url") or "")
+        domain = extract_domain(url)
+        norm = normalize_business_name(rec.get("business_name") or "")
+        phone = normalize_phone(rec.get("phone") or "")
+        rec_city = rec.get("city", city)
+        dup = db.scalar(select(Lead).where(Lead.normalized_name == norm, Lead.city == rec_city))
+        if not dup and domain:
+            dup = db.scalar(select(Lead).where(Lead.website_domain == domain))
+        if not dup and phone:
+            dup = db.scalar(select(Lead).where(Lead.phone == phone))
+        if dup:
+            link = db.scalar(
+                select(CampaignLead.id).where(CampaignLead.campaign_id == camp.id, CampaignLead.lead_id == dup.id)
+            )
+            if not link and dup.status not in {"suppressed", "duplicate", "invalid", "archived"}:
+                db.add(CampaignLead(campaign_id=camp.id, lead_id=dup.id, stage=dup.status))
+                assigned += 1
+            continue
+        opp, brk = calculate_opportunity_score(
+            specialty=rec.get("specialty", spec),
+            city=rec_city,
+            website_url=url,
+            has_email=bool(rec.get("email")),
+            has_phone=bool(rec.get("phone")),
+        )
+        lead = Lead(
+            business_name=rec["business_name"],
+            normalized_name=norm,
+            business_type=rec.get("business_type", "business"),
+            specialty=rec.get("specialty", spec),
+            city=rec_city,
+            state=rec.get("state", ""),
+            country=rec.get("country", "India"),
+            address=rec.get("address", ""),
+            phone=rec.get("phone", ""),
+            email=rec.get("email", ""),
+            website_url=url,
+            website_domain=domain,
+            source=rec.get("provider", "openstreetmap"),
+            status="discovered",
+            opportunity_score=opp,
+            score_breakdown=brk,
+            confidence_score=0.65,
+        )
+        db.add(lead)
+        db.flush()
+        db.add(
+            LeadSource(
+                lead_id=lead.id,
+                provider=rec.get("provider", "openstreetmap"),
+                external_id=rec.get("external_id") or f"auto-{lead.id}",
+                source_url=rec.get("source_url", ""),
+                raw_reference=rec.get("raw_reference") or {},
+            )
+        )
+        db.add(CampaignLead(campaign_id=camp.id, lead_id=lead.id, stage="discovered"))
+        discovered_added += 1
+        assigned += 1
+
+    db.add(
+        DiscoveryJob(
+            provider=",".join(disc["providers_used"]) or "auto",
+            query=prompt[:200],
+            location=city,
+            specialty=spec,
+            limit_count=max_discovery,
+            status="completed",
+            discovered_count=disc["raw_count"],
+            created_count=discovered_added,
+            duplicate_count=max(0, disc["raw_count"] - discovered_added),
+            campaign_id=camp.id,
+        )
+    )
+    db.commit()
+    return {
+        "campaign_id": str(camp.id),
+        "status": "completed",
+        "prompt": prompt,
+        "providers_used": disc["providers_used"],
+        "raw_count": disc["raw_count"],
+        "discovered_added": discovered_added,
+        "assigned_to_campaign": assigned,
+    }
+
+
+def run_autonomous_growth_cycle(db, *, max_discovery_per_campaign: int = 6) -> dict:
+    """
+    Self-running Explee-style growth cycle orchestrated by LangGraph:
+    For each active campaign:
+      1) If assigned pool is below daily_limit, run multi-provider LangGraph Discovery
+         (Exa + Apify + Google Places + Overpass + ddgs fallback).
+      2) Deduplicate, score, and auto-assign newly discovered or matching leads to the campaign.
+      3) Run checkpointed LangGraph prospect_intelligence_pipeline (Crawl4AI + ddgs + OpenAI)
+         up to campaign.daily_limit, pausing at interrupt() in the Approval Center (never auto-sends).
+    """
+    from sqlalchemy import func, select
+    from database.models import Campaign, CampaignLead
 
     active_campaigns = db.scalars(select(Campaign).where(Campaign.status == "active")).all()
     cycle_summaries: list[dict] = []
@@ -181,81 +306,8 @@ def run_autonomous_growth_cycle(db, *, max_discovery_per_campaign: int = 6) -> d
         ) or 0
         discovered_added = 0
         if existing_count < int(camp.daily_limit):
-            city = (camp.target_cities or ["Lucknow"])[0]
-            spec = (camp.specialties or ["dermatology"])[0]
-            prompt = f"Find {spec.replace('_', ' ')} clinics in {city} that need {camp.service_offering}"
-            disc = run_discovery_orchestrator(
-                prompt,
-                requested_provider="auto",
-                limit_per_query=max_discovery_per_campaign,
-                campaign_id=str(camp.id),
-            )
-            for rec in disc["records"]:
-                url = normalize_url(rec.get("website_url") or "")
-                domain = extract_domain(url)
-                norm = normalize_business_name(rec.get("business_name") or "")
-                phone = normalize_phone(rec.get("phone") or "")
-                dup = db.scalar(select(Lead.id).where(Lead.normalized_name == norm, Lead.city == rec.get("city", city)))
-                if not dup and domain:
-                    dup = db.scalar(select(Lead.id).where(Lead.website_domain == domain))
-                if not dup and phone:
-                    dup = db.scalar(select(Lead.id).where(Lead.phone == phone))
-                if dup:
-                    continue
-                opp, brk = calculate_opportunity_score(
-                    specialty=rec.get("specialty", spec),
-                    city=rec.get("city", city),
-                    website_url=url,
-                    has_email=bool(rec.get("email")),
-                    has_phone=bool(rec.get("phone")),
-                )
-                lead = Lead(
-                    business_name=rec["business_name"],
-                    normalized_name=norm,
-                    business_type=rec.get("business_type", "clinic"),
-                    specialty=rec.get("specialty", spec),
-                    city=rec.get("city", city),
-                    state=rec.get("state", ""),
-                    country=rec.get("country", "India"),
-                    address=rec.get("address", ""),
-                    phone=rec.get("phone", ""),
-                    email=rec.get("email", ""),
-                    website_url=url,
-                    website_domain=domain,
-                    source=rec.get("provider", "openstreetmap"),
-                    status="discovered",
-                    opportunity_score=opp,
-                    score_breakdown=brk,
-                    confidence_score=0.65,
-                )
-                db.add(lead)
-                db.flush()
-                db.add(
-                    LeadSource(
-                        lead_id=lead.id,
-                        provider=rec.get("provider", "openstreetmap"),
-                        external_id=rec.get("external_id") or f"auto-{lead.id}",
-                        source_url=rec.get("source_url", ""),
-                        raw_reference=rec.get("raw_reference") or {},
-                    )
-                )
-                db.add(CampaignLead(campaign_id=camp.id, lead_id=lead.id, stage="discovered"))
-                discovered_added += 1
-            db.add(
-                DiscoveryJob(
-                    provider=",".join(disc["providers_used"]) or "auto",
-                    query=prompt[:200],
-                    location=city,
-                    specialty=spec,
-                    limit_count=max_discovery_per_campaign,
-                    status="completed",
-                    discovered_count=disc["raw_count"],
-                    created_count=discovered_added,
-                    duplicate_count=max(0, disc["raw_count"] - discovered_added),
-                    campaign_id=camp.id,
-                )
-            )
-            db.commit()
+            disc_summary = discover_for_campaign(db, camp.id, max_discovery=max_discovery_per_campaign)
+            discovered_added = disc_summary["discovered_added"]
 
         batch_res = run_campaign_batch(db, camp.id)
         cycle_summaries.append({

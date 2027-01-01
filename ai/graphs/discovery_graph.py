@@ -162,8 +162,8 @@ def _node_plan_icp(state: DiscoveryState) -> dict[str, Any]:
 
 def _node_run_selected_providers(state: DiscoveryState) -> dict[str, Any]:
     city = state.get("primary_city") or "Lucknow"
-    specialty = state.get("primary_specialty") or "dermatology"
-    queries = state.get("queries") or [f"{specialty.replace('_', ' ')} clinic"]
+    specialty = state.get("primary_specialty") or "general"
+    queries = state.get("queries") or [f"{specialty.replace('_', ' ')}"]
     limit = max(1, min(int(state.get("limit_per_query") or 6), 20))
     selected = state.get("selected_providers") or ["openstreetmap"]
 
@@ -196,8 +196,8 @@ def _node_check_coverage(state: DiscoveryState) -> dict[str, Any]:
 
 def _node_fallback_ddgs_search(state: DiscoveryState) -> dict[str, Any]:
     city = state.get("primary_city") or "Lucknow"
-    specialty = state.get("primary_specialty") or "dermatology"
-    queries = state.get("queries") or [f"{specialty.replace('_', ' ')} clinic"]
+    specialty = state.get("primary_specialty") or "general"
+    queries = state.get("queries") or [f"{specialty.replace('_', ' ')}"]
     limit = max(1, min(int(state.get("limit_per_query") or 6), 15))
     raw = list(state.get("raw_records") or [])
     used = list(state.get("providers_used") or [])
@@ -307,7 +307,7 @@ def run_discovery_orchestrator(
         "research_tokens": int(result.get("research_tokens") or 0),
         "research_cost_inr": float(result.get("research_cost_inr") or 0.0),
         "primary_city": result.get("primary_city", "Lucknow"),
-        "primary_specialty": result.get("primary_specialty", "dermatology"),
+        "primary_specialty": result.get("primary_specialty", "general"),
         "queries_executed": result.get("queries") or [],
         "providers_used": result.get("providers_used") or [],
         "fallback_triggered": bool(result.get("fallback_triggered")),

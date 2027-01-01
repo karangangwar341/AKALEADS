@@ -417,7 +417,7 @@ def _node_summarize_research(state: ProspectState) -> dict[str, Any]:
                 status="completed",
                 summary=summary_res.output_text,
                 digital_presence={"has_website": bool(lead.website_url), "audit_score": lead.audit_score},
-                recommended_service=state.get("service_offering") or "Doctor & Clinic Website Development",
+                recommended_service=state.get("service_offering") or "Website & Custom Software Development",
                 confidence=0.88 if lead.verified else 0.72,
                 model_used=summary_res.model,
             )
@@ -463,7 +463,7 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
         if run:
             run.current_node = "draft_evidence_outreach"
         settings = get_settings()
-        service_offering = state.get("service_offering") or "Doctor & Clinic Website Development"
+        service_offering = state.get("service_offering") or "Website & Custom Software Development"
         findings = state.get("audit_findings") or []
         total_tokens = int(state.get("total_tokens") or 0)
         total_cost = float(state.get("estimated_cost_inr") or 0.0)
@@ -824,7 +824,7 @@ async def run_prospect_pipeline(
         raise ValueError(f"Lead not found: {lead_id}")
 
     campaign = db.get(Campaign, campaign_id) if campaign_id else None
-    service_offering = campaign.service_offering if campaign else "Doctor & Clinic Website Development"
+    service_offering = campaign.service_offering if campaign else "Website & Custom Software Development"
 
     run = AgentRun(
         workflow_name="prospect_intelligence_pipeline",
