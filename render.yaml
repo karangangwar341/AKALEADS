@@ -1,0 +1,77 @@
+# Render Blueprint for AKA Growth Engine API (Free Tier friendly — no Chromium in API container).
+# Heavy JS-rendered Crawl4AI audits & the 24/7 autonomous cycle run in GitHub Actions (7 GB RAM free).
+
+services:
+  - type: web
+    name: aka-growth-engine-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./infrastructure/docker/api.Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/v1/health/live
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: APP_NAME
+        value: "AKA Growth Engine"
+      - key: API_PREFIX
+        value: /api/v1
+      - key: AUTO_SEED
+        value: "false"
+      - key: CORS_ORIGINS
+        value: https://admin.akainnovations.com
+      - key: AUTH_COOKIE_NAME
+        value: aka_access_token
+      - key: AUTH_COOKIE_SECURE
+        value: "true"
+      - key: DEFAULT_AI_PROVIDER
+        value: openai
+      - key: OPENAI_MODEL
+        value: gpt-4o-mini
+      - key: AI_ENABLE_LLM_OUTREACH
+        value: "true"
+      - key: AI_ENABLE_LLM_REPLY_FALLBACK
+        value: "true"
+      - key: CRAWL_USE_BROWSER_FALLBACK
+        value: "false"
+      - key: CRAWL_TIMEOUT_SECONDS
+        value: "12"
+      - key: SEARCH_ENABLE_DDGS
+        value: "true"
+      - key: APIFY_GOOGLE_MAPS_ACTOR
+        value: compass/crawler-google-places
+      - key: EMAIL_PROVIDER
+        value: resend
+      - key: EMAIL_FROM_ADDRESS
+        value: outreach@mail.akainnovations.com
+      - key: OUTBOUND_ENFORCE_QUIET_HOURS
+        value: "true"
+      - key: OUTBOUND_START_HOUR_IST
+        value: "9"
+      - key: OUTBOUND_END_HOUR_IST
+        value: "20"
+      # Secrets — Render will prompt you to enter these privately in the dashboard:
+      - key: DATABASE_URL
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+      - key: EMAIL_WEBHOOK_SECRET
+        generateValue: true
+      - key: PUBLIC_INTAKE_API_KEY
+        generateValue: true
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: EXA_API_KEY
+        sync: false
+      - key: APIFY_API_KEY
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_WEBHOOK_SECRET
+        sync: false
+      - key: PAGESPEED_API_KEY
+        sync: false
+      - key: GOOGLE_PLACES_API_KEY
+        sync: false
