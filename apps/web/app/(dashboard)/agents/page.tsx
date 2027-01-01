@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Plus } from "lucide-react";
 import { apiFetch, formatINR, formatLabel } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
+import { CustomSelect } from "@/components/ui/custom-select";
 
 export default function AgentsPage() {
   const [runs, setRuns] = useState<any[]>([]);
@@ -122,13 +123,17 @@ export default function AgentsPage() {
           </div>
           <div>
             <label className="label">Model preference</label>
-            <select className="input" value={form.model_preference} onChange={(e) => setForm({ ...form, model_preference: e.target.value })}>
-              <option value="local">local</option>
-              <option value="openai">openai</option>
-              <option value="gemini">gemini</option>
-              <option value="groq">groq</option>
-              <option value="openrouter">openrouter</option>
-            </select>
+            <CustomSelect
+              value={form.model_preference}
+              onChange={(val) => setForm({ ...form, model_preference: val })}
+              options={[
+                { value: "local", label: "Local (Deterministic)" },
+                { value: "openai", label: "OpenAI" },
+                { value: "gemini", label: "Google Gemini" },
+                { value: "groq", label: "Groq" },
+                { value: "openrouter", label: "OpenRouter" },
+              ]}
+            />
           </div>
           <div className="md:col-span-3">
             <label className="label">System prompt (saved as draft — never edits live directly)</label>

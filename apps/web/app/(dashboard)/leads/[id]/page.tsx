@@ -6,6 +6,8 @@ import Link from "next/link";
 import { ArrowLeft, CheckCircle2, ExternalLink, Globe, Plus, Sparkles, Trash2 } from "lucide-react";
 import { apiFetch, formatLabel } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
+import { CustomSelect } from "@/components/ui/custom-select";
+import { CustomDatePicker } from "@/components/ui/custom-date-picker";
 
 const TABS = ["Overview", "Notes", "Contacts", "Research", "Website Audit", "Activities", "Sources"] as const;
 
@@ -232,22 +234,39 @@ export default function LeadDetailPage() {
             <h2 className="font-semibold text-slate-900">CRM Profile & Controls</h2>
             <div className="flex justify-between"><span className="text-slate-500">Channel</span><span className="font-medium capitalize">{lead.direction || "outbound"}</span></div>
             <div className="flex justify-between"><span className="text-slate-500">Status</span><StatusBadge value={lead.status} /></div>
-            <div className="flex justify-between items-center"><span className="text-slate-500">Priority</span>
-              <select className="rounded border border-slate-300 bg-white px-2 py-1 text-xs" value={lead.priority || "medium"} onChange={(e) => updateField({ priority: e.target.value })}>
-                <option value="low">Low</option>
-                <option value="medium">Medium</option>
-                <option value="high">High</option>
-              </select>
+            <div className="flex justify-between items-center gap-2"><span className="text-slate-500">Priority</span>
+              <CustomSelect
+                compact
+                className="w-[130px]"
+                value={lead.priority || "medium"}
+                onChange={(val) => updateField({ priority: val })}
+                options={[
+                  { value: "low", label: "Low" },
+                  { value: "medium", label: "Medium" },
+                  { value: "high", label: "High" },
+                ]}
+              />
             </div>
             <div className="flex justify-between items-center gap-2"><span className="text-slate-500">Owner</span>
-              <select className="rounded border border-slate-300 bg-white px-2 py-1 text-xs max-w-[160px]" value={lead.assignee_id || ""} onChange={(e) => updateField({ assignee_id: e.target.value || null })}>
-                <option value="">Unassigned</option>
-                {users.map((u) => <option key={u.id} value={u.id}>{u.full_name}</option>)}
-              </select>
+              <CustomSelect
+                compact
+                className="w-[165px]"
+                value={lead.assignee_id || ""}
+                onChange={(val) => updateField({ assignee_id: val || null })}
+                options={[
+                  { value: "", label: "Unassigned" },
+                  ...users.map((u) => ({ value: u.id, label: u.full_name })),
+                ]}
+              />
             </div>
             <div className="pt-1">
               <label className="label">Next Follow-Up</label>
-              <input type="date" className="input py-1.5 text-xs" value={lead.next_follow_up_at ? lead.next_follow_up_at.slice(0, 10) : ""} onChange={(e) => updateField({ next_follow_up_at: e.target.value ? `${e.target.value}T10:00:00Z` : "" })} />
+              <CustomDatePicker
+                compact
+                value={lead.next_follow_up_at ? lead.next_follow_up_at.slice(0, 10) : ""}
+                onChange={(iso) => updateField({ next_follow_up_at: iso ? `${iso}T10:00:00Z` : "" })}
+                placeholder="Schedule follow-up"
+              />
             </div>
             <div className="pt-1">
               <label className="label">Tags (comma-separated)</label>
@@ -270,13 +289,20 @@ export default function LeadDetailPage() {
                 )}
               </div>
               <div className="flex gap-1.5">
-                <select className="input py-1.5 text-xs" value={assignCampaignId} onChange={(e) => setAssignCampaignId(e.target.value)}>
-                  <option value="">Add to campaign...</option>
-                  {campaigns.filter((c) => !(lead.campaigns || []).some((lc: any) => lc.id === c.id)).map((c) => (
-                    <option key={c.id} value={c.id}>{c.name}</option>
-                  ))}
-                </select>
-                <button type="button" onClick={assignToCampaign} disabled={!assignCampaignId} className="btn-secondary text-xs py-1.5 px-2.5">Add</button>
+                <CustomSelect
+                  compact
+                  className="flex-1 min-w-0"
+                  value={assignCampaignId}
+                  onChange={setAssignCampaignId}
+                  placeholder="Add to campaign..."
+                  options={[
+                    { value: "", label: "Add to campaign..." },
+                    ...campaigns
+                      .filter((c) => !(lead.campaigns || []).some((lc: any) => lc.id === c.id))
+                      .map((c) => ({ value: c.id, label: c.name })),
+                  ]}
+                />
+                <button type="button" onClick={assignToCampaign} disabled={!assignCampaignId} className="btn-secondary text-xs py-1.5 px-2.5 shrink-0">Add</button>
               </div>
             </div>
             <div className="border-t border-slate-100 pt-2 space-y-1.5">

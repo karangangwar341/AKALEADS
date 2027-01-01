@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, Plus, Upload } from "lucide-react";
 import { API_BASE, CATEGORY_SUGGESTIONS, apiFetch, formatLabel, getToken } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
+import { CustomSelect } from "@/components/ui/custom-select";
 
 function LeadsContent() {
   const router = useRouter();
@@ -207,10 +208,15 @@ function LeadsContent() {
           </div>
           <div className="md:col-span-2">
             <label htmlFor="lead-campaign" className="label">Assign to campaign (optional)</label>
-            <select id="lead-campaign" className="input" value={form.campaign_id} onChange={(e) => setForm({ ...form, campaign_id: e.target.value })}>
-              <option value="">No campaign</option>
-              {campaigns.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </select>
+            <CustomSelect
+              id="lead-campaign"
+              value={form.campaign_id}
+              onChange={(val) => setForm({ ...form, campaign_id: val })}
+              options={[
+                { value: "", label: "No campaign" },
+                ...campaigns.map((c) => ({ value: c.id, label: c.name })),
+              ]}
+            />
           </div>
           <div className="flex items-end justify-end gap-2">
             <button type="button" onClick={() => setShowAdd(false)} className="btn-secondary">Cancel</button>
@@ -240,32 +246,51 @@ function LeadsContent() {
         </div>
         <input className="input max-w-xs" placeholder="Search business, email, domain..." value={search} onChange={(e) => setSearch(e.target.value)} />
         <input className="input max-w-[140px]" placeholder="Filter city" value={city} onChange={(e) => setCity(e.target.value)} />
-        <select className="input max-w-[200px]" value={campaignId} onChange={(e) => setCampaignId(e.target.value)}>
-          <option value="">All campaigns</option>
-          {campaigns.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-        </select>
-        <select className="input max-w-[170px]" value={status} onChange={(e) => setStatus(e.target.value)}>
-          <option value="">All statuses</option>
-          <option value="discovered">Discovered</option>
-          <option value="researching">Researching</option>
-          <option value="qualified">Qualified</option>
-          <option value="ready_for_review">Ready for Review</option>
-          <option value="approved">Approved</option>
-          <option value="contacted">Contacted</option>
-          <option value="engaged">Engaged</option>
-          <option value="opportunity">Opportunity</option>
-          <option value="suppressed">Suppressed</option>
-        </select>
+        <CustomSelect
+          className="min-w-[180px] max-w-[220px]"
+          value={campaignId}
+          onChange={setCampaignId}
+          placeholder="All campaigns"
+          options={[
+            { value: "", label: "All campaigns" },
+            ...campaigns.map((c) => ({ value: c.id, label: c.name })),
+          ]}
+        />
+        <CustomSelect
+          className="min-w-[160px] max-w-[190px]"
+          value={status}
+          onChange={setStatus}
+          placeholder="All statuses"
+          options={[
+            { value: "", label: "All statuses" },
+            { value: "discovered", label: "Discovered" },
+            { value: "researching", label: "Researching" },
+            { value: "qualified", label: "Qualified" },
+            { value: "ready_for_review", label: "Ready for Review" },
+            { value: "approved", label: "Approved" },
+            { value: "contacted", label: "Contacted" },
+            { value: "engaged", label: "Engaged" },
+            { value: "opportunity", label: "Opportunity" },
+            { value: "suppressed", label: "Suppressed" },
+          ]}
+        />
       </div>
 
       {selectedIds.length > 0 && (
         <div className="mb-3 card px-3 py-2 flex flex-wrap items-center justify-between gap-2 bg-brand-50/40 border-teal-200">
           <span className="text-xs font-medium text-brand-800">{selectedIds.length} prospect(s) selected</span>
           <div className="flex items-center gap-2">
-            <select className="input py-1 text-xs max-w-[220px]" value={assignTarget} onChange={(e) => setAssignTarget(e.target.value)}>
-              <option value="">Select campaign...</option>
-              {campaigns.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </select>
+            <CustomSelect
+              compact
+              className="min-w-[190px] max-w-[240px]"
+              value={assignTarget}
+              onChange={setAssignTarget}
+              placeholder="Select campaign..."
+              options={[
+                { value: "", label: "Select campaign..." },
+                ...campaigns.map((c) => ({ value: c.id, label: c.name })),
+              ]}
+            />
             <button type="button" onClick={handleBulkAssign} disabled={!assignTarget} className="btn-primary text-xs py-1.5 px-3">
               Assign to Campaign
             </button>

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { apiFetch, formatINR, formatLabel } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
+import { CustomSelect } from "@/components/ui/custom-select";
 import { PipelineBar } from "@/components/crm/pipeline-bar";
 
 export default function CrmPage() {
@@ -118,18 +119,20 @@ export default function CrmPage() {
                 <td className="px-4 py-2.5 text-slate-600">{o.service_offering}</td>
                 <td className="px-4 py-2.5 text-right font-medium tabular-nums">{formatINR(o.estimated_value_inr)}</td>
                 <td className="px-4 py-2.5">
-                  <select
+                  <CustomSelect
+                    compact
                     value={o.stage}
-                    onChange={(e) => updateStage(o.id, e.target.value)}
-                    className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                  >
-                    <option value="discovery">Discovery</option>
-                    <option value="qualified">Qualified</option>
-                    <option value="proposal_sent">Proposal Sent</option>
-                    <option value="negotiation">Negotiation</option>
-                    <option value="won">Won</option>
-                    <option value="lost">Lost</option>
-                  </select>
+                    onChange={(val) => updateStage(o.id, val)}
+                    className="min-w-[140px]"
+                    options={[
+                      { value: "discovery", label: "Discovery" },
+                      { value: "qualified", label: "Qualified" },
+                      { value: "proposal_sent", label: "Proposal Sent" },
+                      { value: "negotiation", label: "Negotiation" },
+                      { value: "won", label: "Won" },
+                      { value: "lost", label: "Lost" },
+                    ]}
+                  />
                 </td>
               </tr>
             ))}

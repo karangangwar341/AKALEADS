@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search, Sparkles } from "lucide-react";
 import { CATEGORY_SUGGESTIONS, apiFetch, formatLabel } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
+import { CustomSelect } from "@/components/ui/custom-select";
 
 export default function DiscoveryPage() {
   const queryClient = useQueryClient();
@@ -105,19 +106,20 @@ export default function DiscoveryPage() {
         <label htmlFor="discovery-campaign" className="text-xs font-semibold text-slate-700">
           Assign discovered prospects to campaign (optional)
         </label>
-        <select
+        <CustomSelect
           id="discovery-campaign"
-          className="input sm:max-w-md"
+          className="sm:min-w-[320px] sm:max-w-md w-full"
           value={campaignId}
-          onChange={(e) => setCampaignId(e.target.value)}
-        >
-          <option value="">No campaign (save to Prospects database only)</option>
-          {campaigns.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name} ({c.status} · {c.lead_count} leads)
-            </option>
-          ))}
-        </select>
+          onChange={setCampaignId}
+          options={[
+            { value: "", label: "No campaign (Prospects database only)" },
+            ...campaigns.map((c) => ({
+              value: c.id,
+              label: c.name,
+              sublabel: `${c.status} · ${c.lead_count} leads`,
+            })),
+          ]}
+        />
       </div>
 
       <form onSubmit={handleNlSearch} className="card p-4 mb-4 space-y-2.5 border-teal-200 bg-brand-50/30">
@@ -152,13 +154,17 @@ export default function DiscoveryPage() {
       <form onSubmit={handleSearch} className="card p-4 mb-5 grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
         <div>
           <label className="label">Provider</label>
-          <select className="input" value={provider} onChange={(e) => setProvider(e.target.value)}>
-            <option value="openstreetmap">OpenStreetMap (Overpass, $0)</option>
-            <option value="duckduckgo">DuckDuckGo Web Search ($0)</option>
-            <option value="exa">Exa Semantic ($10/mo free)</option>
-            <option value="apify">Apify Google Maps ($5/mo free)</option>
-            <option value="google_places">Google Places (API key)</option>
-          </select>
+          <CustomSelect
+            value={provider}
+            onChange={setProvider}
+            options={[
+              { value: "openstreetmap", label: "OpenStreetMap", sublabel: "Overpass API · $0 free" },
+              { value: "duckduckgo", label: "DuckDuckGo Web", sublabel: "Search fallback · $0 free" },
+              { value: "exa", label: "Exa Semantic", sublabel: "$10/mo free credits" },
+              { value: "apify", label: "Apify Google Maps", sublabel: "$5/mo free credits" },
+              { value: "google_places", label: "Google Places", sublabel: "API key required" },
+            ]}
+          />
         </div>
         <div>
           <label className="label">Search query</label>
