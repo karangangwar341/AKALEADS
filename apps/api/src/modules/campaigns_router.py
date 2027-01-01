@@ -32,10 +32,12 @@ class CampaignCreate(BaseModel):
 
 
 class CampaignUpdate(BaseModel):
-    name: str | None = None
+    name: str | None = Field(default=None, min_length=3, max_length=255)
     description: str | None = None
-    daily_limit: int | None = None
-    budget_inr: float | None = None
+    target_cities: list[str] | None = None
+    specialties: list[str] | None = None
+    daily_limit: int | None = Field(default=None, ge=1, le=200)
+    budget_inr: float | None = Field(default=None, ge=0)
     service_offering: str | None = None
 
 
@@ -101,7 +103,12 @@ def get_campaign(campaign_id: UUID, db: Session = Depends(get_db), _: User = Dep
 
 
 @router.patch("/campaigns/{campaign_id}")
-def update_campaign(campaign_id: UUID, payload: CampaignUpdate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def update_campaign(
+    campaign_id: UUID,
+    payload: CampaignUpdate,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "sales")),
+):
     camp = db.get(Campaign, campaign_id)
     if not camp:
         raise NotFoundError("Campaign", str(campaign_id))
@@ -109,12 +116,16 @@ def update_campaign(campaign_id: UUID, payload: CampaignUpdate, db: Session = De
         camp.name = payload.name.strip()
     if payload.description is not None:
         camp.description = payload.description.strip()
+    if payload.target_cities is not None:
+        camp.target_cities = [c.strip() for c in payload.target_cities if c.strip()]
+    if payload.specialties is not None:
+        camp.specialties = [s.strip().lower().replace(" ", "_") for s in payload.specialties if s.strip()]
     if payload.daily_limit is not None:
         camp.daily_limit = payload.daily_limit
     if payload.budget_inr is not None:
         camp.budget_inr = payload.budget_inr
     if payload.service_offering is not None:
-        camp.service_offering = payload.service_offering
+        camp.service_offering = payload.service_offering.strip()
     camp.version += 1
     db.add(AuditLog(actor_email=user.email, action="campaign.updated", resource_type="campaign", resource_id=str(camp.id)))
     db.commit()
