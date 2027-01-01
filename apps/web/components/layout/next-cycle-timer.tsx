@@ -7,16 +7,26 @@ const ACTIONS_URL =
   "https://github.com/karangangwar341/AKALEADS/actions/workflows/autonomous-cycle.yml";
 
 // Computes the next scheduled UTC slot matching `.github/workflows/autonomous-cycle.yml`
-// (cron: "0 */4 * * *" -> 00:00, 04:00, 08:00, 12:00, 16:00, 20:00 UTC).
+// (cron: "17 */4 * * *" -> 00:17, 04:17, 08:17, 12:17, 16:17, 20:17 UTC).
 function getNextCycleTimestamp(nowMs: number): number {
   const d = new Date(nowMs);
-  const nextUtcHour = Math.floor(d.getUTCHours() / 4) * 4 + 4;
+  const slotHour = Math.floor(d.getUTCHours() / 4) * 4;
+  const candidate = Date.UTC(
+    d.getUTCFullYear(),
+    d.getUTCMonth(),
+    d.getUTCDate(),
+    slotHour,
+    17,
+    0,
+    0
+  );
+  if (candidate > nowMs) return candidate;
   return Date.UTC(
     d.getUTCFullYear(),
     d.getUTCMonth(),
     d.getUTCDate(),
-    nextUtcHour,
-    0,
+    slotHour + 4,
+    17,
     0,
     0
   );
@@ -65,7 +75,7 @@ export function NextCycleTimer() {
       href={ACTIONS_URL}
       target="_blank"
       rel="noopener noreferrer"
-      title={`Next GitHub Actions autonomous cycle at ${nextLocal} local time (cron: 0 */4 * * * UTC). Click to view runs or trigger manually.`}
+      title={`Next GitHub Actions autonomous cycle at ${nextLocal} local time (cron: 17 */4 * * * UTC). Click to view runs or trigger manually.`}
       className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
         isSoon
           ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"

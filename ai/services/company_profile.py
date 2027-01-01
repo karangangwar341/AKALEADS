@@ -672,14 +672,19 @@ def match_best_offering(
     ))
 
     expanded_spec = set(spec_tokens)
-    if any(k in spec_text for k in ("school", "preschool", "academy", "college", "coaching", "education")):
+    camp_low = (campaign_service_offering or "").lower()
+    is_education = any(k in spec_text or k in camp_low for k in ("school", "preschool", "academy", "college", "coaching", "education", "student"))
+    is_healthcare = any(k in spec_text or k in camp_low for k in ("pharmacy", "medical", "chemist", "medicine", "clinic", "dental", "dermat", "hospital", "doctor", "health"))
+    is_agriculture = any(k in spec_text or k in camp_low for k in ("farm", "agri", "crop", "kisan", "mandi"))
+
+    if is_education:
         expanded_spec.update({"school", "skool", "student", "parent", "admission", "fee", "attendance", "erp", "education"})
-    if any(k in spec_text for k in ("pharmacy", "medical store", "chemist", "medicine")):
+    if any(k in spec_text or k in camp_low for k in ("pharmacy", "medical store", "chemist", "medicine")):
         expanded_spec.update({"pharmacy", "medicine", "catalog", "inventory", "price", "store", "web", "website"})
-    if any(k in spec_text for k in ("clinic", "dental", "dermat", "hospital", "doctor", "health")):
+    if any(k in spec_text or k in camp_low for k in ("clinic", "dental", "dermat", "hospital", "doctor", "health")):
         expanded_spec.update({"clinic", "doctor", "appointment", "booking", "patient", "health", "healthcare", "website", "speed"})
 
-    best_score = -1.0
+    best_score = 0.0
     best_offering: dict[str, Any] | None = None
     best_reason = ""
 
@@ -698,8 +703,23 @@ def match_best_offering(
             " ".join(off.get("ideal_pain_points") or []),
             " ".join(off.get("use_cases") or []),
         ])
+        blob_low = blob.lower()
+        name_low = str(off.get("name") or "").lower()
+
+        # Hard cross-industry guard: NEVER pitch School ERP to a pharmacy/clinic, Farm app to a school, etc.
+        off_is_edu = any(k in name_low or k in str(off.get("target_audience") or "").lower() for k in ("school", "skool", "campus", "education", "student"))
+        off_is_agri = any(k in name_low or k in str(off.get("target_audience") or "").lower() for k in ("farm", "agri", "farmer"))
+        off_is_health = any(k in name_low or k in str(off.get("target_audience") or "").lower() for k in ("health", "clinic", "hospital", "medical", "pharmacy", "patient"))
+
+        if off_is_edu and not is_education:
+            continue
+        if off_is_agri and not is_agriculture:
+            continue
+        if off_is_health and not is_healthcare:
+            continue
+
         off_tokens = _tokenize(blob)
-        name_tokens = _tokenize(str(off.get("name") or ""))
+        name_tokens = _tokenize(name_low)
 
         score = 0.0
         reasons: list[str] = []
@@ -718,10 +738,11 @@ def match_best_offering(
         if name_tokens & (expanded_spec | camp_tokens):
             score += 4.0
 
-        if score > best_score:
+        # Require a meaningful domain/keyword match; otherwise return None so the agent pitches the actual campaign service offering
+        if score >= 3.0 and score > best_score:
             best_score = score
             best_offering = dict(off)
-            best_reason = "; ".join(reasons) if reasons else "closest offering in company catalog"
+            best_reason = "; ".join(reasons) if reasons else "matches business needs"
 
     if best_offering:
         best_offering["match_reason"] = best_reason

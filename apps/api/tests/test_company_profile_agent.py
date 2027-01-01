@@ -56,6 +56,23 @@ def test_offering_matcher_selects_skoolconnect_for_schools_and_website_for_clini
     )
     assert clinic_match is not None and "Website" in clinic_match["name"]
 
+    # Cross-industry guard: NEVER pitch SkoolConnect/School ERP to a pharmacy
+    pharmacy_match = match_best_offering(
+        {
+            "offerings": [
+                {
+                    "name": "Agentic School ERP",
+                    "target_audience": "School Administrators, Principals",
+                    "summary": "School ERP with portal and workflows",
+                }
+            ]
+        },
+        business_name="Verlex Pharmacy",
+        specialty="public_medicine_catalog",
+        campaign_service_offering="Public Medicine Catalog, Price Transparency & Pharmacist Profile Website",
+    )
+    assert pharmacy_match is None
+
     draft = generate_outreach_draft(
         business_name="City Public School",
         specialty="school",
