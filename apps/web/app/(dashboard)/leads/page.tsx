@@ -4,7 +4,7 @@ import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Plus, Upload } from "lucide-react";
+import { Download, GitMerge, Plus, Upload } from "lucide-react";
 import { API_BASE, CATEGORY_SUGGESTIONS, apiFetch, formatLabel, getToken } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 import { CustomSelect } from "@/components/ui/custom-select";
@@ -21,7 +21,41 @@ function LeadsContent() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [assignTarget, setAssignTarget] = useState("");
   const [showAdd, setShowAdd] = useState(false);
+  const [showDupes, setShowDupes] = useState(false);
+  const [dupeGroups, setDupeGroups] = useState<any[]>([]);
+  const [loadingDupes, setLoadingDupes] = useState(false);
   const [msg, setMsg] = useState("");
+
+  const openDuplicates = async () => {
+    const next = !showDupes;
+    setShowDupes(next);
+    if (!next) return;
+    setLoadingDupes(true);
+    try {
+      const rows = await apiFetch<any[]>("/leads/duplicates", { cache: "no-store" });
+      setDupeGroups(rows);
+    } catch (e: any) {
+      setMsg(e.message);
+    } finally {
+      setLoadingDupes(false);
+    }
+  };
+
+  const mergePair = async (keepId: string, mergeId: string) => {
+    setMsg("");
+    try {
+      const res = await apiFetch<any>("/leads/merge", {
+        method: "POST",
+        body: JSON.stringify({ keep_id: keepId, merge_id: mergeId }),
+      });
+      setMsg(`Merged duplicate "${res.merged_name}" cleanly.`);
+      const rows = await apiFetch<any[]>("/leads/duplicates", { cache: "no-store" });
+      setDupeGroups(rows);
+      await refreshAll();
+    } catch (e: any) {
+      setMsg(e.message);
+    }
+  };
   const [form, setForm] = useState({
     business_name: "",
     specialty: "school",
@@ -154,6 +188,10 @@ function LeadsContent() {
         description="Unified business database across any industry with campaign assignments, audit scores, and lifecycle tracking."
         actions={
           <>
+            <button type="button" onClick={openDuplicates} className="btn-secondary">
+              <GitMerge className="h-4 w-4" />
+              Duplicates
+            </button>
             <button type="button" onClick={handleExport} className="btn-secondary">
               <Download className="h-4 w-4" />
               Export CSV
@@ -173,6 +211,51 @@ function LeadsContent() {
 
       {msg && (
         <div className="mb-4 rounded-md bg-brand-50 border border-teal-200 px-3 py-2 text-xs text-brand-800">{msg}</div>
+      )}
+
+      {showDupes && (
+        <div className="card p-4 mb-4 space-y-3 border-amber-500/30">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-slate-900">Duplicate Review & Merge</h2>
+            <button type="button" onClick={() => setShowDupes(false)} className="text-xs text-slate-500 hover:text-slate-900">Close</button>
+          </div>
+          {loadingDupes ? (
+            <p className="text-xs text-slate-500">Scanning prospects for duplicates…</p>
+          ) : dupeGroups.length === 0 ? (
+            <p className="text-xs text-emerald-600 font-medium">No duplicate prospects detected.</p>
+          ) : (
+            <div className="space-y-3">
+              {dupeGroups.map((g, idx) => (
+                <div key={idx} className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                  <div className="text-[11px] font-semibold uppercase text-amber-600">{g.reason}</div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {g.leads.map((cand: any) => {
+                      const other = g.leads.find((x: any) => x.id !== cand.id);
+                      return (
+                        <div key={cand.id} className="rounded-lg bg-white border border-slate-200 p-3 text-xs flex flex-col justify-between gap-2">
+                          <div>
+                            <div className="font-semibold text-slate-900">{cand.business_name}</div>
+                            <div className="text-slate-500 mt-0.5">{cand.city} · {cand.source} · {cand.website_domain || "No domain"}</div>
+                            <div className="text-slate-500">{cand.email || "No email"} · {cand.phone || "No phone"}</div>
+                          </div>
+                          {other && (
+                            <button
+                              type="button"
+                              onClick={() => mergePair(cand.id, other.id)}
+                              className="btn-primary text-[11px] py-1 px-2.5 self-start"
+                            >
+                              Keep This & Merge Other
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       )}
 
       {showAdd && (

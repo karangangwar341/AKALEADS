@@ -161,6 +161,21 @@ def list_user_options(db: Session = Depends(get_db), _: User = Depends(get_curre
     ])
 
 
+class UserCreateRequest(BaseModel):
+    email: str = Field(min_length=4, max_length=255)
+    full_name: str = Field(min_length=2, max_length=255)
+    role: str = "sales"
+    password: str = Field(min_length=12, max_length=200)
+
+
+class UserUpdateRequest(BaseModel):
+    role: str | None = None
+    is_active: bool | None = None
+
+
+_ALLOWED_ROLES = {"owner", "admin", "sales", "reviewer", "analyst", "operator"}
+
+
 @router.get("/users")
 def list_users(db: Session = Depends(get_db), _: User = Depends(require_roles("admin", "owner"))):
     users = db.scalars(select(User).order_by(User.created_at.desc())).all()
@@ -168,3 +183,60 @@ def list_users(db: Session = Depends(get_db), _: User = Depends(require_roles("a
         {"id": str(u.id), "email": u.email, "full_name": u.full_name, "role": u.role, "is_active": u.is_active}
         for u in users
     ])
+
+
+@router.post("/users", status_code=201)
+def invite_user(
+    payload: UserCreateRequest,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_roles("admin", "owner")),
+):
+    from core.exceptions import AppError, ConflictError
+    from security.auth import hash_password
+
+    email = payload.email.strip().lower()
+    role = payload.role.strip().lower()
+    if role not in _ALLOWED_ROLES:
+        raise AppError("INVALID_ROLE", f"Role must be one of: {', '.join(sorted(_ALLOWED_ROLES))}", 400)
+    if db.scalar(select(User).where(User.email == email)):
+        raise ConflictError(f"User with email '{email}' already exists")
+    u = User(
+        email=email,
+        full_name=payload.full_name.strip(),
+        role=role,
+        hashed_password=hash_password(payload.password),
+        is_active=True,
+    )
+    db.add(u)
+    db.add(AuditLog(actor_email=actor.email, action="user.invited", resource_type="user", details={"email": email, "role": role}))
+    db.commit()
+    db.refresh(u)
+    return success_response({"id": str(u.id), "email": u.email, "full_name": u.full_name, "role": u.role, "is_active": u.is_active})
+
+
+@router.patch("/users/{user_id}")
+def update_user(
+    user_id: str,
+    payload: UserUpdateRequest,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_roles("admin", "owner")),
+):
+    from uuid import UUID
+    from core.exceptions import AppError, NotFoundError
+
+    u = db.get(User, UUID(user_id))
+    if not u:
+        raise NotFoundError("User", user_id)
+    if payload.role is not None:
+        role = payload.role.strip().lower()
+        if role not in _ALLOWED_ROLES:
+            raise AppError("INVALID_ROLE", f"Invalid role: {role}", 400)
+        u.role = role
+    if payload.is_active is not None:
+        if u.id == actor.id and not payload.is_active:
+            raise AppError("INVALID_ACTION", "You cannot deactivate your own account", 400)
+        u.is_active = payload.is_active
+    db.add(AuditLog(actor_email=actor.email, action="user.updated", resource_type="user", resource_id=str(u.id)))
+    db.commit()
+    db.refresh(u)
+    return success_response({"id": str(u.id), "email": u.email, "full_name": u.full_name, "role": u.role, "is_active": u.is_active})

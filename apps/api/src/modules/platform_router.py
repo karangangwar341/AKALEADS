@@ -42,6 +42,146 @@ from dependencies import get_current_user, require_roles
 router = APIRouter(tags=["platform"])
 
 
+class WorkspaceSettingsPayload(BaseModel):
+    booking_url: str = ""
+    sender_name: str = "AKA Innovations"
+    email_signature: str = "Best regards,\nAKA Innovations"
+    default_daily_limit: int = Field(default=15, ge=1, le=200)
+
+
+@router.get("/settings/workspace")
+def get_workspace_settings(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    row = db.scalar(select(ProviderAccount).where(ProviderAccount.provider_name == "workspace_config"))
+    cfg = (row.config_summary or {}) if row else {}
+    return success_response({
+        "booking_url": cfg.get("booking_url", ""),
+        "sender_name": cfg.get("sender_name", "AKA Innovations"),
+        "email_signature": cfg.get("email_signature", "Best regards,\nAKA Innovations"),
+        "default_daily_limit": int(cfg.get("default_daily_limit", 15)),
+    })
+
+
+@router.put("/settings/workspace")
+def update_workspace_settings(
+    payload: WorkspaceSettingsPayload,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "owner")),
+):
+    row = db.scalar(select(ProviderAccount).where(ProviderAccount.provider_name == "workspace_config"))
+    cfg = {
+        "booking_url": payload.booking_url.strip()[:300],
+        "sender_name": payload.sender_name.strip()[:120] or "AKA Innovations",
+        "email_signature": payload.email_signature.strip()[:800],
+        "default_daily_limit": payload.default_daily_limit,
+    }
+    if not row:
+        row = ProviderAccount(
+            provider_name="workspace_config",
+            category="system",
+            display_name="Workspace Preferences",
+            status="configured",
+            config_summary=cfg,
+        )
+        db.add(row)
+    else:
+        row.config_summary = cfg
+    db.add(AuditLog(actor_email=user.email, action="workspace.settings_updated", resource_type="workspace", details={"booking_url": bool(cfg["booking_url"])}))
+    db.commit()
+    return success_response(cfg)
+
+
+@router.post("/system/trigger-cycle")
+def trigger_autonomous_cycle_endpoint(user: User = Depends(require_roles("admin", "owner"))):
+    """Dispatch the GitHub Actions autonomous growth cycle immediately when GITHUB_DISPATCH_TOKEN is configured."""
+    import os
+    import httpx
+
+    workflow_url = "https://github.com/karangangwar341/AKALEADS/actions/workflows/autonomous-cycle.yml"
+    token = os.environ.get("GITHUB_DISPATCH_TOKEN", "").strip()
+    if not token:
+        return success_response({
+            "dispatched": False,
+            "reason": "GITHUB_DISPATCH_TOKEN is not configured on the API server yet.",
+            "workflow_url": workflow_url,
+        })
+    try:
+        r = httpx.post(
+            "https://api.github.com/repos/karangangwar341/AKALEADS/actions/workflows/autonomous-cycle.yml/dispatches",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+            json={"ref": "main"},
+            timeout=15.0,
+        )
+        ok = r.status_code in {200, 204}
+        return success_response({
+            "dispatched": ok,
+            "status_code": r.status_code,
+            "workflow_url": workflow_url,
+        })
+    except Exception as exc:
+        return success_response({
+            "dispatched": False,
+            "reason": str(exc),
+            "workflow_url": workflow_url,
+        })
+
+
+@router.get("/analytics/attribution")
+def analytics_attribution(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    """Measure which discovery source, category/industry, and city generate qualified pipeline."""
+    leads = db.scalars(select(Lead)).all()
+
+    def _agg(key_fn):
+        buckets: dict[str, dict] = {}
+        for l in leads:
+            k = (key_fn(l) or "unknown").strip() or "unknown"
+            b = buckets.setdefault(k, {
+                "key": k,
+                "leads": 0,
+                "audited": 0,
+                "qualified": 0,
+                "contacted": 0,
+                "engaged": 0,
+                "opportunity": 0,
+                "audit_sum": 0.0,
+            })
+            b["leads"] += 1
+            if l.audit_score is not None:
+                b["audited"] += 1
+                b["audit_sum"] += float(l.audit_score)
+            if l.status in {"qualified", "ready_for_review", "approved", "contacted", "engaged", "opportunity", "won"}:
+                b["qualified"] += 1
+            if l.status in {"contacted", "engaged", "opportunity", "won"}:
+                b["contacted"] += 1
+            if l.status in {"engaged", "opportunity", "won"}:
+                b["engaged"] += 1
+            if l.status in {"opportunity", "won"}:
+                b["opportunity"] += 1
+        out = []
+        for b in buckets.values():
+            avg_audit = round(b["audit_sum"] / b["audited"], 1) if b["audited"] > 0 else None
+            out.append({
+                "key": b["key"],
+                "leads": b["leads"],
+                "audited": b["audited"],
+                "qualified": b["qualified"],
+                "contacted": b["contacted"],
+                "engaged": b["engaged"],
+                "opportunity": b["opportunity"],
+                "avg_audit_score": avg_audit,
+            })
+        return sorted(out, key=lambda x: (-x["leads"], x["key"]))
+
+    return success_response({
+        "by_source": _agg(lambda l: l.source),
+        "by_category": _agg(lambda l: l.specialty),
+        "by_city": _agg(lambda l: l.city),
+    })
+
+
 @router.get("/health/live")
 def health_live():
     return success_response({"status": "alive"})

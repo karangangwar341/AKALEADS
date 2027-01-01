@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 import httpx
 
 from integrations.business_data.base import BusinessRecord
+from integrations.business_data.normalizer import clean_brand_name
 from integrations.search.duckduckgo import _is_aggregator
 
 logger = logging.getLogger("aka.discovery.exa")
@@ -15,7 +16,7 @@ logger = logging.getLogger("aka.discovery.exa")
 class ExaSearchProvider:
     """
     Semantic web discovery adapter using Exa API (free $10/month credits, no card required).
-    Finds clinic websites directly from natural-language ICP queries.
+    Finds business websites across any industry directly from natural-language ICP queries.
     """
 
     name = "exa"
@@ -38,7 +39,7 @@ class ExaSearchProvider:
             "Content-Type": "application/json",
         }
         payload = {
-            "query": f"{query} in {location} India official clinic website",
+            "query": f"{query} in {location} India official website",
             "numResults": min(max(limit * 2, 5), 25),
             "type": "auto",
             "contents": {"text": {"maxCharacters": 500}},
@@ -64,13 +65,14 @@ class ExaSearchProvider:
             if not host_clean or host_clean in seen_hosts:
                 continue
             seen_hosts.add(host_clean)
-            title = str(item.get("title") or host_clean).split("|")[0].split(" - ")[0].strip()
+            raw_title = str(item.get("title") or host_clean)
+            cleaned_title = clean_brand_name(raw_title, url, location)
             records.append(
                 BusinessRecord(
                     provider=self.name,
                     external_id=str(item.get("id") or f"exa:{host_clean}"),
-                    business_name=title[:140] or host_clean,
-                    business_type="clinic",
+                    business_name=cleaned_title[:140] or host_clean,
+                    business_type="business",
                     specialty=specialty,
                     city=location,
                     country="India",

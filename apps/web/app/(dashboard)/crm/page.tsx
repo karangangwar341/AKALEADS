@@ -2,10 +2,20 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { LayoutGrid, List } from "lucide-react";
 import { apiFetch, formatINR, formatLabel } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 import { CustomSelect } from "@/components/ui/custom-select";
 import { PipelineBar } from "@/components/crm/pipeline-bar";
+
+const STAGES = [
+  { id: "discovery", label: "Discovery" },
+  { id: "qualified", label: "Qualified" },
+  { id: "proposal_sent", label: "Proposal Sent" },
+  { id: "negotiation", label: "Negotiation" },
+  { id: "won", label: "Won" },
+  { id: "lost", label: "Lost" },
+] as const;
 
 export default function CrmPage() {
   const [opps, setOpps] = useState<any[]>([]);
@@ -14,6 +24,9 @@ export default function CrmPage() {
   const [inbound, setInbound] = useState<any[]>([]);
   const [overview, setOverview] = useState<any>(null);
   const [newTask, setNewTask] = useState("");
+  const [viewMode, setViewMode] = useState<"kanban" | "table">("kanban");
+  const [dragOppId, setDragOppId] = useState<string | null>(null);
+  const [dragOverStage, setDragOverStage] = useState<string | null>(null);
 
   const load = async () => {
     const [o, t, m, inb, ov] = await Promise.all([
@@ -46,8 +59,18 @@ export default function CrmPage() {
   };
 
   const updateStage = async (id: string, stage: string) => {
+    setOpps((prev) => prev.map((o) => (o.id === id ? { ...o, stage } : o)));
     await apiFetch(`/opportunities/${id}`, { method: "PATCH", body: JSON.stringify({ stage }) });
     await load();
+  };
+
+  const handleDrop = async (stageId: string) => {
+    setDragOverStage(null);
+    if (!dragOppId) return;
+    const target = opps.find((o) => o.id === dragOppId);
+    setDragOppId(null);
+    if (!target || target.stage === stageId) return;
+    await updateStage(target.id, stageId);
   };
 
   return (
@@ -55,11 +78,126 @@ export default function CrmPage() {
       <PageHeader
         title="CRM & Pipeline"
         description="Unified inbound website inquiries and outbound opportunities, tasks, and meetings."
+        actions={
+          <div className="inline-flex rounded-xl bg-slate-100 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setViewMode("kanban")}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium ${
+                viewMode === "kanban" ? "bg-white text-emerald-600 shadow-sm" : "text-slate-600"
+              }`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" /> Kanban
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("table")}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium ${
+                viewMode === "table" ? "bg-white text-emerald-600 shadow-sm" : "text-slate-600"
+              }`}
+            >
+              <List className="h-3.5 w-3.5" /> Table
+            </button>
+          </div>
+        }
       />
 
       {overview?.status_breakdown && (
         <div className="card p-5 mb-5">
           <PipelineBar byStatus={overview.status_breakdown} />
+        </div>
+      )}
+
+      {viewMode === "kanban" ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 mb-5">
+          {STAGES.map((st) => {
+            const colOpps = opps.filter((o) => o.stage === st.id);
+            const colTotal = colOpps.reduce((sum, o) => sum + Number(o.estimated_value_inr || 0), 0);
+            const isOver = dragOverStage === st.id;
+            return (
+              <div
+                key={st.id}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOverStage(st.id);
+                }}
+                onDragLeave={() => setDragOverStage((cur) => (cur === st.id ? null : cur))}
+                onDrop={() => handleDrop(st.id)}
+                className={`card p-3 min-h-[240px] flex flex-col gap-2.5 transition-colors ${
+                  isOver ? "border-emerald-500 ring-2 ring-emerald-500/30 bg-emerald-500/5" : ""
+                }`}
+              >
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900">{st.label}</div>
+                    <div className="text-[10px] text-slate-500 tabular-nums">{formatINR(colTotal)}</div>
+                  </div>
+                  <span className="text-[10px] font-bold rounded-full bg-slate-100 px-2 py-0.5 text-slate-600 tabular-nums">
+                    {colOpps.length}
+                  </span>
+                </div>
+                <div className="space-y-2 flex-1">
+                  {colOpps.map((o) => (
+                    <div
+                      key={o.id}
+                      draggable
+                      onDragStart={() => setDragOppId(o.id)}
+                      onDragEnd={() => {
+                        setDragOppId(null);
+                        setDragOverStage(null);
+                      }}
+                      className="rounded-xl border border-slate-200 bg-white p-2.5 text-xs cursor-grab active:cursor-grabbing hover:border-emerald-400/60 shadow-sm space-y-1"
+                    >
+                      <div className="font-semibold text-slate-900 leading-snug">{o.title}</div>
+                      <div className="text-[11px] text-slate-500 truncate">{o.business_name}</div>
+                      <div className="text-[11px] font-semibold text-emerald-600 tabular-nums pt-1">
+                        {formatINR(o.estimated_value_inr)}
+                      </div>
+                    </div>
+                  ))}
+                  {colOpps.length === 0 && (
+                    <div className="text-[11px] text-slate-400 text-center py-8 border border-dashed border-slate-200 rounded-xl">
+                      Drop deal here
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="card overflow-x-auto mb-5">
+          <div className="px-4 py-3 border-b border-slate-200 text-sm font-semibold text-slate-900">Active Opportunities</div>
+          <table className="w-full text-sm text-left">
+            <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600 uppercase">
+              <tr>
+                <th className="px-4 py-2.5">Opportunity</th>
+                <th className="px-4 py-2.5">Business</th>
+                <th className="px-4 py-2.5">Offering</th>
+                <th className="px-4 py-2.5 text-right">Est. Value</th>
+                <th className="px-4 py-2.5">Stage</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {opps.map((o) => (
+                <tr key={o.id}>
+                  <td className="px-4 py-2.5 font-medium text-slate-900">{o.title}</td>
+                  <td className="px-4 py-2.5 text-slate-600">{o.business_name} · {o.city}</td>
+                  <td className="px-4 py-2.5 text-slate-600">{o.service_offering}</td>
+                  <td className="px-4 py-2.5 text-right font-medium tabular-nums">{formatINR(o.estimated_value_inr)}</td>
+                  <td className="px-4 py-2.5">
+                    <CustomSelect
+                      compact
+                      value={o.stage}
+                      onChange={(val) => updateStage(o.id, val)}
+                      className="min-w-[140px]"
+                      options={STAGES.map((s) => ({ value: s.id, label: s.label }))}
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
 
@@ -98,47 +236,6 @@ export default function CrmPage() {
           </table>
         </div>
       )}
-
-      <div className="card overflow-x-auto mb-5">
-        <div className="px-4 py-3 border-b border-slate-200 text-sm font-semibold text-slate-900">Active Opportunities</div>
-        <table className="w-full text-sm text-left">
-          <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600 uppercase">
-            <tr>
-              <th className="px-4 py-2.5">Opportunity</th>
-              <th className="px-4 py-2.5">Business</th>
-              <th className="px-4 py-2.5">Offering</th>
-              <th className="px-4 py-2.5 text-right">Est. Value</th>
-              <th className="px-4 py-2.5">Stage</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {opps.map((o) => (
-              <tr key={o.id}>
-                <td className="px-4 py-2.5 font-medium text-slate-900">{o.title}</td>
-                <td className="px-4 py-2.5 text-slate-600">{o.business_name} · {o.city}</td>
-                <td className="px-4 py-2.5 text-slate-600">{o.service_offering}</td>
-                <td className="px-4 py-2.5 text-right font-medium tabular-nums">{formatINR(o.estimated_value_inr)}</td>
-                <td className="px-4 py-2.5">
-                  <CustomSelect
-                    compact
-                    value={o.stage}
-                    onChange={(val) => updateStage(o.id, val)}
-                    className="min-w-[140px]"
-                    options={[
-                      { value: "discovery", label: "Discovery" },
-                      { value: "qualified", label: "Qualified" },
-                      { value: "proposal_sent", label: "Proposal Sent" },
-                      { value: "negotiation", label: "Negotiation" },
-                      { value: "won", label: "Won" },
-                      { value: "lost", label: "Lost" },
-                    ]}
-                  />
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="card p-4">

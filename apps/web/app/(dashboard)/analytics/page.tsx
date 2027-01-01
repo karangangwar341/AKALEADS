@@ -11,6 +11,7 @@ export default function AnalyticsPage() {
   const [overview, setOverview] = useState<any>(null);
   const [campaigns, setCampaigns] = useState<any[]>([]);
   const [costs, setCosts] = useState<any>(null);
+  const [attribution, setAttribution] = useState<any>(null);
 
   const [webOverview, setWebOverview] = useState<any>(null);
   const [traffic, setTraffic] = useState<any[]>([]);
@@ -22,15 +23,17 @@ export default function AnalyticsPage() {
       apiFetch("/analytics/overview"),
       apiFetch<any[]>("/analytics/campaigns"),
       apiFetch("/analytics/costs"),
+      apiFetch("/analytics/attribution").catch(() => null),
       apiFetch("/analytics/web/overview?days=30"),
       apiFetch<any[]>("/analytics/web/traffic?days=14"),
       apiFetch("/analytics/web/breakdowns?days=30"),
       apiFetch<UserJourneyData>("/analytics/web/journey?days=30"),
     ])
-      .then(([ov, camp, cs, wOv, tr, brk, jrn]) => {
+      .then(([ov, camp, cs, attr, wOv, tr, brk, jrn]) => {
         setOverview(ov);
         setCampaigns(camp);
         setCosts(cs);
+        setAttribution(attr);
         setWebOverview(wOv);
         setTraffic(tr);
         setBreakdowns(brk);
@@ -121,6 +124,45 @@ export default function AnalyticsPage() {
             <div className="card p-4"><div className="text-xs text-slate-500">Pipeline Value</div><div className="text-2xl font-semibold mt-1 tabular-nums">{formatINR(overview.kpis.pipeline_value_inr)}</div></div>
             <div className="card p-4"><div className="text-xs text-slate-500">Campaign Spend</div><div className="text-2xl font-semibold mt-1 tabular-nums">{formatINR(overview.kpis.total_cost_inr)}</div></div>
           </div>
+
+          {attribution && (
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              {[
+                { title: "By Discovery Source", rows: attribution.by_source || [] },
+                { title: "By Industry / Category", rows: attribution.by_category || [] },
+                { title: "By City", rows: attribution.by_city || [] },
+              ].map((panel) => (
+                <div key={panel.title} className="card overflow-x-auto">
+                  <div className="px-4 py-3 border-b border-slate-200 text-xs font-semibold uppercase text-slate-500">
+                    {panel.title}
+                  </div>
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-50 border-b border-slate-100 text-slate-500 uppercase">
+                      <tr>
+                        <th className="px-3 py-2">Segment</th>
+                        <th className="px-2 py-2 text-right">Leads</th>
+                        <th className="px-2 py-2 text-right">Qual</th>
+                        <th className="px-3 py-2 text-right">Avg Audit</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {panel.rows.map((r: any) => (
+                        <tr key={r.key}>
+                          <td className="px-3 py-2 font-medium text-slate-900">{formatLabel(r.key)}</td>
+                          <td className="px-2 py-2 text-right tabular-nums">{r.leads}</td>
+                          <td className="px-2 py-2 text-right tabular-nums text-emerald-600">{r.qualified}</td>
+                          <td className="px-3 py-2 text-right tabular-nums text-slate-500">{r.avg_audit_score ?? "—"}</td>
+                        </tr>
+                      ))}
+                      {panel.rows.length === 0 && (
+                        <tr><td colSpan={4} className="px-3 py-4 text-center text-slate-400">No data yet</td></tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              ))}
+            </div>
+          )}
 
           <div className="card overflow-x-auto">
             <div className="px-4 py-3 border-b border-slate-200 text-sm font-semibold text-slate-900">Campaign Budgets</div>

@@ -21,6 +21,7 @@ export default function LeadDetailPage() {
   const [tab, setTab] = useState<(typeof TABS)[number]>("Overview");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
+  const [auditMode, setAuditMode] = useState<"auto" | "browser">("auto");
   const [newNoteBody, setNewNoteBody] = useState("");
   const [tagInput, setTagInput] = useState("");
   const [showAddContact, setShowAddContact] = useState(false);
@@ -156,8 +157,15 @@ export default function LeadDetailPage() {
     setBusy(true);
     setNote("");
     try {
-      await apiFetch(`/leads/${id}/audits`, { method: "POST", body: JSON.stringify({}) });
-      setNote("Website audit completed and structured evidence saved.");
+      await apiFetch(`/leads/${id}/audits`, {
+        method: "POST",
+        body: JSON.stringify({ force_browser: auditMode === "browser" }),
+      });
+      setNote(
+        auditMode === "browser"
+          ? "Full browser (Crawl4AI) website audit completed and evidence saved."
+          : "Website audit completed and structured evidence saved."
+      );
       await load();
       setTab("Website Audit");
     } catch (e: any) {
@@ -218,9 +226,21 @@ export default function LeadDetailPage() {
             <button onClick={runResearch} disabled={busy} className="btn-secondary">
               <Sparkles className="h-4 w-4" /> Run Research
             </button>
-            <button onClick={runAudit} disabled={busy || !lead.website_url} className="btn-secondary">
-              <Globe className="h-4 w-4" /> Audit Website
-            </button>
+            <div className="inline-flex items-center gap-1.5">
+              <CustomSelect
+                compact
+                className="w-[128px]"
+                value={auditMode}
+                onChange={(val) => setAuditMode(val as "auto" | "browser")}
+                options={[
+                  { value: "auto", label: "Fast Auto" },
+                  { value: "browser", label: "Crawl4AI" },
+                ]}
+              />
+              <button onClick={runAudit} disabled={busy || !lead.website_url} className="btn-secondary">
+                <Globe className="h-4 w-4" /> Audit Website
+              </button>
+            </div>
             <button onClick={runPipeline} disabled={busy} className="btn-primary">
               Run Full Pipeline
             </button>

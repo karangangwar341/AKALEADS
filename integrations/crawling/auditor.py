@@ -71,6 +71,34 @@ def extract_contact_emails(html: str, soup: BeautifulSoup | None = None) -> list
 
     return sorted(found, key=_email_rank)[:10]
 
+
+_DM_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("Doctor / Specialist", re.compile(r"\b(Dr\.?\s+[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,}){0,2})")),
+    ("Principal / Head", re.compile(r"\b(?:Principal|Headmaster|Dean)[:\s\-]+([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,}){1,2})")),
+    ("Founder / Director", re.compile(r"\b(?:Founder|Co-Founder|Director|CEO|Managing Director|Proprietor)[:\s\-]+([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,}){1,2})")),
+    ("Pharmacist", re.compile(r"\b(?:Pharmacist|Chief Pharmacist)[:\s\-]+([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,}){1,2})")),
+]
+_BAD_DM_WORDS = {"read more", "learn more", "book now", "contact us", "view profile", "know more", "our team"}
+
+
+def extract_decision_maker_hints(html: str, soup: BeautifulSoup | None = None) -> list[dict[str, str]]:
+    """Extract explicitly named public leaders/roles from HTML text (never invented; always unverified)."""
+    parsed = soup or BeautifulSoup(html, "html.parser")
+    text = parsed.get_text(" ", strip=True)
+    seen: set[str] = set()
+    results: list[dict[str, str]] = []
+    for role, pattern in _DM_PATTERNS:
+        for match in pattern.findall(text):
+            name = re.sub(r"\s+", " ", match).strip(" ,.;:-")
+            low = name.lower()
+            if len(name) < 6 or len(name) > 50 or low in seen or any(b in low for b in _BAD_DM_WORDS):
+                continue
+            seen.add(low)
+            results.append({"full_name": name, "role_title": role})
+            if len(results) >= 6:
+                return results
+    return results
+
 HIGH_VALUE_KEYWORDS = (
     "service",
     "treatment",
@@ -312,6 +340,7 @@ def analyze_html_document(url: str, html: str, http_status: int, has_ssl: bool, 
                 "is_placeholder": True,
                 "placeholder_reason": placeholder_reason,
                 "extracted_emails": extract_contact_emails(html, soup),
+            "decision_maker_hints": extract_decision_maker_hints(html, soup),
             },
             pages_crawled=1,
             recommended_service="New Website Design & Launch",
@@ -662,6 +691,7 @@ def analyze_html_document(url: str, html: str, http_status: int, has_ssl: bool, 
             "images_total": len(images),
             "images_missing_alt": missing_alt,
             "extracted_emails": extract_contact_emails(html, soup),
+            "decision_maker_hints": extract_decision_maker_hints(html, soup),
         },
         pages_crawled=1,
         recommended_service=recommended,

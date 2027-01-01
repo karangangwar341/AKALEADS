@@ -25,6 +25,7 @@ from database.models import (
     Activity,
     AgentRun,
     AgentStep,
+    Approval,
     AuditFinding,
     AuditLog,
     Campaign,
@@ -38,6 +39,7 @@ from database.models import (
     LeadNote,
     LeadSource,
     LeadTag,
+    Opportunity,
     ProviderUsage,
     ResearchFinding,
     ResearchRun,
@@ -49,7 +51,7 @@ from dependencies import get_current_user, require_roles
 from integrations.business_data.apify import ApifyGoogleMapsProvider
 from integrations.business_data.exa import ExaSearchProvider
 from integrations.business_data.google_places import GooglePlacesProvider
-from integrations.business_data.normalizer import extract_domain, normalize_business_name, normalize_phone, normalize_url
+from integrations.business_data.normalizer import clean_brand_name, extract_domain, normalize_business_name, normalize_phone, normalize_url
 from integrations.business_data.openstreetmap import OpenStreetMapProvider
 from integrations.search.duckduckgo import DuckDuckGoDiscoveryProvider
 from config import get_settings
@@ -354,6 +356,101 @@ def _csv_safe(value: Any) -> str:
     return text
 
 
+class LeadMergeRequest(BaseModel):
+    keep_id: UUID
+    merge_id: UUID
+
+
+@router.get("/leads/duplicates")
+def list_duplicate_leads(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    """Detect potential duplicate prospects by shared domain, normalized name+city, or normalized phone."""
+    leads = db.scalars(select(Lead).order_by(Lead.created_at.asc())).all()
+    seen_pairs: set[tuple[str, str]] = set()
+    groups: list[dict[str, Any]] = []
+
+    def _add_pair(a: Lead, b: Lead, reason: str):
+        key = tuple(sorted([str(a.id), str(b.id)]))
+        if key in seen_pairs:
+            return
+        seen_pairs.add(key)  # type: ignore[arg-type]
+        groups.append({
+            "reason": reason,
+            "leads": [
+                {
+                    "id": str(x.id), "business_name": x.business_name, "city": x.city,
+                    "specialty": x.specialty, "website_domain": x.website_domain,
+                    "email": x.email, "phone": x.phone, "source": x.source,
+                    "audit_score": x.audit_score, "opportunity_score": x.opportunity_score,
+                }
+                for x in (a, b)
+            ],
+        })
+
+    by_domain: dict[str, list[Lead]] = {}
+    by_name_city: dict[tuple[str, str], list[Lead]] = {}
+    by_phone: dict[str, list[Lead]] = {}
+    for l in leads:
+        if l.website_domain:
+            by_domain.setdefault(l.website_domain.lower(), []).append(l)
+        if l.normalized_name:
+            by_name_city.setdefault((l.normalized_name, (l.city or "").lower().strip()), []).append(l)
+        ph = normalize_phone(l.phone)
+        if len(ph) >= 10:
+            by_phone.setdefault(ph, []).append(l)
+
+    for reason, bucket in (("Same website domain", by_domain), ("Same name & city", by_name_city), ("Same phone number", by_phone)):
+        for group in bucket.values():
+            if len(group) < 2:
+                continue
+            for i in range(len(group)):
+                for j in range(i + 1, len(group)):
+                    _add_pair(group[i], group[j], reason)
+
+    return success_response(groups[:50])
+
+
+@router.post("/leads/merge")
+def merge_duplicate_leads(
+    payload: LeadMergeRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "sales")),
+):
+    """Merge merge_id into keep_id: preserves missing fields, reparents related records, deletes duplicate."""
+    if payload.keep_id == payload.merge_id:
+        raise AppError("INVALID_MERGE", "Cannot merge a lead into itself", 400)
+    keep = db.get(Lead, payload.keep_id)
+    drop = db.get(Lead, payload.merge_id)
+    if not keep or not drop:
+        raise NotFoundError("Lead", str(payload.merge_id if not drop else payload.keep_id))
+
+    # Fill blank fields on keeper from duplicate
+    for fld in ("email", "phone", "website_url", "website_domain", "address", "state", "city"):
+        if not getattr(keep, fld) and getattr(drop, fld):
+            setattr(keep, fld, getattr(drop, fld))
+    if keep.audit_score is None and drop.audit_score is not None:
+        keep.audit_score = drop.audit_score
+
+    # Reparent child rows safely
+    for model in (Contact, LeadSource, WebsiteAudit, ResearchRun, ResearchFinding, Evidence, Activity, LeadNote, Approval, Conversation, Opportunity, AgentRun):
+        for row in db.scalars(select(model).where(model.lead_id == drop.id)).all():
+            row.lead_id = keep.id
+
+    keep_camps = {cl.campaign_id for cl in db.scalars(select(CampaignLead).where(CampaignLead.lead_id == keep.id)).all()}
+    for cl in db.scalars(select(CampaignLead).where(CampaignLead.lead_id == drop.id)).all():
+        if cl.campaign_id in keep_camps:
+            db.delete(cl)
+        else:
+            cl.lead_id = keep.id
+            keep_camps.add(cl.campaign_id)
+
+    merged_name = drop.business_name
+    db.delete(drop)
+    db.add(Activity(lead_id=keep.id, activity_type="merged", summary=f"Merged duplicate record '{merged_name}' into this prospect.", actor_name=user.full_name))
+    db.add(AuditLog(actor_email=user.email, action="lead.merged", resource_type="lead", resource_id=str(keep.id), details={"merged_id": str(payload.merge_id), "merged_name": merged_name}))
+    db.commit()
+    return success_response({"kept_id": str(keep.id), "merged_id": str(payload.merge_id), "merged_name": merged_name})
+
+
 @router.get("/leads/export")
 def export_leads_csv(
     search: str | None = Query(default=None),
@@ -629,8 +726,8 @@ async def run_discovery(payload: DiscoverySearchRequest, db: Session = Depends(g
             specialty=rec.specialty, city=rec.city, website_url=url, has_email=bool(rec.email), has_phone=bool(rec.phone)
         )
         lead = Lead(
-            business_name=rec.business_name,
-            normalized_name=normalize_business_name(rec.business_name),
+            business_name=clean_brand_name(rec.business_name, url, rec.city),
+            normalized_name=normalize_business_name(clean_brand_name(rec.business_name, url, rec.city)),
             business_type=rec.business_type,
             specialty=rec.specialty,
             city=rec.city,
@@ -749,9 +846,10 @@ async def run_nl_discovery(
             has_email=bool(rec.get("email")),
             has_phone=bool(rec.get("phone")),
         )
+        clean_name = clean_brand_name(rec["business_name"], url, rec.get("city") or orch["primary_city"])
         lead = Lead(
-            business_name=rec["business_name"],
-            normalized_name=normalize_business_name(rec["business_name"]),
+            business_name=clean_name,
+            normalized_name=normalize_business_name(clean_name),
             business_type=rec.get("business_type", "business"),
             specialty=rec.get("specialty") or orch["primary_specialty"],
             city=rec.get("city") or orch["primary_city"],
@@ -1099,6 +1197,28 @@ def run_lead_research(lead_id: UUID, db: Session = Depends(get_db), user: User =
                 source="website_audit" if latest_audit else "lead_record",
             ))
             existing_contact_emails.add(em_l)
+            contacts_added += 1
+
+    # Also add explicitly extracted named decision-makers from website audit HTML (unverified)
+    dm_hints = ((latest_audit.page_metadata or {}).get("decision_maker_hints") if latest_audit else None) or []
+    existing_contact_names = {
+        c.full_name.lower().strip()
+        for c in db.scalars(select(Contact).where(Contact.lead_id == lead.id)).all()
+    }
+    for hint in dm_hints[:3]:
+        nm = str(hint.get("full_name") or "").strip()
+        if nm and nm.lower() not in existing_contact_names:
+            db.add(Contact(
+                lead_id=lead.id,
+                full_name=nm,
+                role_title=str(hint.get("role_title") or "Publicly Listed Leader"),
+                email="",
+                phone="",
+                is_primary=False,
+                verified=False,
+                source="website_audit",
+            ))
+            existing_contact_names.add(nm.lower())
             contacts_added += 1
 
     arun = AgentRun(
