@@ -63,7 +63,7 @@ class Settings(BaseSettings):
 
     @property
     def is_production(self) -> bool:
-        return self.app_env.lower().strip() == "production"
+        return self.app_env.lower().strip() not in {"development", "dev", "test", "local"}
 
     def validate_production_security(self) -> None:
         """Fail closed at startup if insecure dev defaults are present in production."""

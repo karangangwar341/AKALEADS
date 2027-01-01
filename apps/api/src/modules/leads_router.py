@@ -9,7 +9,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ai.graphs.discovery_graph import run_discovery_orchestrator
@@ -39,10 +39,12 @@ from database.models import (
     LeadNote,
     LeadSource,
     LeadTag,
+    Meeting,
     Opportunity,
     ProviderUsage,
     ResearchFinding,
     ResearchRun,
+    Task,
     User,
     WebsiteAudit,
 )
@@ -349,9 +351,10 @@ def create_lead(payload: LeadCreate, db: Session = Depends(get_db), user: User =
 
 
 def _csv_safe(value: Any) -> str:
-    """Neutralize CSV formula injection (=, +, -, @, tab, CR) before spreadsheet export."""
-    text = "" if value is None else str(value)
-    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+    """Neutralize CSV formula injection (=, +, -, @, tab, CR) even with leading whitespace."""
+    text = "" if value is None else str(value).replace("\r", " ").replace("\n", " ")
+    stripped = text.lstrip()
+    if stripped and stripped[0] in ("=", "+", "-", "@", "\t"):
         return "'" + text
     return text
 
@@ -424,14 +427,31 @@ def merge_duplicate_leads(
         raise NotFoundError("Lead", str(payload.merge_id if not drop else payload.keep_id))
 
     # Fill blank fields on keeper from duplicate
-    for fld in ("email", "phone", "website_url", "website_domain", "address", "state", "city"):
+    for fld in (
+        "email", "phone", "website_url", "website_domain", "address", "state", "city",
+        "notes", "inquiry_message", "budget", "project_type", "utm_source", "utm_medium", "utm_campaign",
+    ):
         if not getattr(keep, fld) and getattr(drop, fld):
             setattr(keep, fld, getattr(drop, fld))
     if keep.audit_score is None and drop.audit_score is not None:
         keep.audit_score = drop.audit_score
+    if drop.opportunity_score is not None and (keep.opportunity_score is None or drop.opportunity_score > keep.opportunity_score):
+        keep.opportunity_score = drop.opportunity_score
+        keep.score_breakdown = drop.score_breakdown
+    keep.verified = bool(keep.verified or drop.verified)
 
-    # Reparent child rows safely
-    for model in (Contact, LeadSource, WebsiteAudit, ResearchRun, ResearchFinding, Evidence, Activity, LeadNote, Approval, Conversation, Opportunity, AgentRun):
+    # Preserve tags (M2M) before deleting duplicate
+    keep_tag_ids = {t.id for t in keep.tags}
+    for t in list(drop.tags):
+        if t.id not in keep_tag_ids:
+            keep.tags.append(t)
+            keep_tag_ids.add(t.id)
+
+    # Reparent all child rows safely (including Task and Meeting to prevent CASCADE deletion)
+    for model in (
+        Contact, LeadSource, WebsiteAudit, ResearchRun, ResearchFinding, Evidence,
+        Activity, LeadNote, Approval, Conversation, Opportunity, AgentRun, Task, Meeting,
+    ):
         for row in db.scalars(select(model).where(model.lead_id == drop.id)).all():
             row.lead_id = keep.id
 
@@ -542,7 +562,7 @@ def get_lead(lead_id: UUID, db: Session = Depends(get_db), _: User = Depends(get
 
 
 @router.patch("/leads/{lead_id}")
-def update_lead(lead_id: UUID, payload: LeadUpdate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def update_lead(lead_id: UUID, payload: LeadUpdate, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "owner", "sales"))):
     lead = db.get(Lead, lead_id)
     if not lead:
         raise NotFoundError("Lead", str(lead_id))
@@ -580,15 +600,26 @@ def update_lead(lead_id: UUID, payload: LeadUpdate, db: Session = Depends(get_db
         lead.budget = payload.budget.strip()
     if payload.project_type is not None:
         lead.project_type = payload.project_type.strip()
-    if payload.assignee_id is not None and payload.assignee_id != lead.assignee_id:
-        lead.assignee_id = payload.assignee_id
-        owner = db.get(User, payload.assignee_id)
-        db.add(Activity(
-            lead_id=lead.id,
-            activity_type="assignment_changed",
-            summary=f"Assigned to {owner.full_name if owner else 'user'}",
-            actor_name=user.full_name,
-        ))
+    if "assignee_id" in payload.model_fields_set:
+        if payload.assignee_id is None and lead.assignee_id is not None:
+            lead.assignee_id = None
+            db.add(Activity(
+                lead_id=lead.id,
+                activity_type="assignment_changed",
+                summary="Unassigned lead owner",
+                actor_name=user.full_name,
+            ))
+        elif payload.assignee_id is not None and payload.assignee_id != lead.assignee_id:
+            owner = db.get(User, payload.assignee_id)
+            if not owner or not owner.is_active:
+                raise AppError("INVALID_ASSIGNEE", "Selected assignee does not exist or is inactive", 400)
+            lead.assignee_id = payload.assignee_id
+            db.add(Activity(
+                lead_id=lead.id,
+                activity_type="assignment_changed",
+                summary=f"Assigned to {owner.full_name}",
+                actor_name=user.full_name,
+            ))
     if payload.next_follow_up_at is not None:
         raw_dt = payload.next_follow_up_at.strip()
         if raw_dt:
@@ -692,7 +723,7 @@ async def import_leads_csv(
 
 
 @router.post("/discovery/search")
-async def run_discovery(payload: DiscoverySearchRequest, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+async def run_discovery(payload: DiscoverySearchRequest, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "owner", "sales", "operator"))):
     camp = _ensure_campaign_exists(db, payload.campaign_id)
     settings = get_settings()
     if payload.provider == "google_places":
@@ -797,10 +828,10 @@ class NaturalLanguageDiscoveryRequest(BaseModel):
 
 
 @router.post("/discovery/nl-search")
-async def run_nl_discovery(
+def run_nl_discovery(
     payload: NaturalLanguageDiscoveryRequest,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_roles("admin", "owner", "sales", "operator")),
 ):
     """
     Explee-style autonomous prospecting powered by the LangGraph Discovery Orchestrator:
@@ -1064,7 +1095,7 @@ def delete_lead_contact(
 
 
 @router.post("/leads/{lead_id}/research")
-def run_lead_research(lead_id: UUID, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def run_lead_research(lead_id: UUID, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "owner", "sales", "operator"))):
     lead = db.get(Lead, lead_id)
     if not lead:
         raise NotFoundError("Lead", str(lead_id))
@@ -1298,7 +1329,7 @@ def list_lead_notes(lead_id: UUID, db: Session = Depends(get_db), _: User = Depe
 
 
 @router.post("/leads/{lead_id}/notes", status_code=201)
-def add_lead_note(lead_id: UUID, payload: LeadNoteCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def add_lead_note(lead_id: UUID, payload: LeadNoteCreate, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "owner", "sales"))):
     lead = db.get(Lead, lead_id)
     if not lead:
         raise NotFoundError("Lead", str(lead_id))
@@ -1312,7 +1343,7 @@ def add_lead_note(lead_id: UUID, payload: LeadNoteCreate, db: Session = Depends(
 
 
 @router.put("/leads/{lead_id}/tags")
-def set_lead_tags(lead_id: UUID, payload: LeadTagsUpdate, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+def set_lead_tags(lead_id: UUID, payload: LeadTagsUpdate, db: Session = Depends(get_db), _: User = Depends(require_roles("admin", "owner", "sales"))):
     lead = db.get(Lead, lead_id)
     if not lead:
         raise NotFoundError("Lead", str(lead_id))

@@ -27,6 +27,7 @@ from database.models import (
 )
 from database.session import get_db
 from dependencies import get_current_user, require_roles
+from integrations.email.policy import is_recipient_suppressed
 from security.auth import compute_content_hash
 from config import get_settings
 
@@ -58,6 +59,7 @@ def _serialize_approval(a: Approval, db: Session) -> dict:
     meta = (latest_audit.page_metadata or {}) if latest_audit else {}
     psi = meta.get("pagespeed") or {}
     events = db.scalars(select(ApprovalEvent).where(ApprovalEvent.approval_id == a.id).order_by(ApprovalEvent.created_at.desc())).all()
+    msg = db.scalars(select(Message).where(Message.approval_id == a.id).order_by(Message.created_at.desc())).first()
     return {
         "id": str(a.id),
         "lead_id": str(a.lead_id),
@@ -77,6 +79,9 @@ def _serialize_approval(a: Approval, db: Session) -> dict:
         "subject": a.subject,
         "body": a.body,
         "content_hash": a.content_hash,
+        "message_id": str(msg.id) if msg else None,
+        "message_status": msg.status if msg else None,
+        "conversation_id": str(msg.conversation_id) if msg else None,
         "evidence_summary": a.evidence_summary,
         "compliance_checks": a.compliance_checks,
         "status": a.status,
@@ -142,10 +147,9 @@ def approve_message(
     if appr.status != ApprovalStatus.PENDING.value:
         raise ConflictError(f"Approval is already '{appr.status}' and cannot be modified")
 
-    # Enforce suppression list before approving outbound communication
-    suppressed = db.scalar(select(SuppressionEntry).where(SuppressionEntry.email == appr.recipient_email.lower().strip()))
-    if suppressed:
-        raise PolicyViolationError(f"Recipient {appr.recipient_email} is on the suppression list ({suppressed.reason})")
+    # Enforce exact and wildcard domain suppression before approving outbound communication
+    if is_recipient_suppressed(db, appr.recipient_email):
+        raise PolicyViolationError(f"Recipient {appr.recipient_email} is on the suppression list")
 
     # Verify caller hash if provided
     if payload.expected_content_hash and payload.expected_content_hash != appr.content_hash:
@@ -301,32 +305,3 @@ def reject_message(
     if resume_info is not None:
         result["langgraph_resume"] = resume_info
     return success_response(result)
-
-
-@router.post("/approvals/bulk-action")
-def bulk_approval_action(
-    payload: BulkApprovalRequest,
-    db: Session = Depends(get_db),
-    user: User = Depends(require_roles("admin", "reviewer")),
-):
-    """Bulk approve or reject pending outreach items with full suppression & immutable-hash enforcement."""
-    action = (payload.action or "").lower().strip()
-    if action not in {"approve", "reject"}:
-        raise ConflictError("Action must be 'approve' or 'reject'")
-    if len(payload.ids) > 50:
-        raise ConflictError("Bulk action is capped at 50 items per request")
-
-    succeeded = 0
-    failed: list[dict] = []
-    for aid in payload.ids:
-        try:
-            if action == "approve":
-                approve_message(aid, ApproveRequest(note=payload.note or "Bulk approved"), db=db, user=user)
-            else:
-                reject_message(aid, RejectRequest(note=payload.note or "Bulk rejected"), db=db, user=user)
-            succeeded += 1
-        except Exception as exc:
-            db.rollback()
-            failed.append({"id": str(aid), "error": str(getattr(exc, "message", exc))})
-
-    return success_response({"action": action, "succeeded": succeeded, "failed": failed})

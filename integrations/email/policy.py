@@ -17,10 +17,10 @@ def is_recipient_suppressed(db: Session, email: str) -> SuppressionEntry | None:
     if not norm:
         return None
     domain = norm.split("@", 1)[1] if "@" in norm else ""
-    conditions = [SuppressionEntry.email == norm]
+    conditions = [func.lower(SuppressionEntry.email) == norm]
     if domain:
-        conditions.append(SuppressionEntry.email == f"*@{domain}")
-        conditions.append((SuppressionEntry.domain == domain) & (SuppressionEntry.reason == "domain_block"))
+        conditions.append(func.lower(SuppressionEntry.email) == f"*@{domain}")
+        conditions.append((func.lower(SuppressionEntry.domain) == domain) & (SuppressionEntry.reason == "domain_block"))
     return db.scalar(select(SuppressionEntry).where(or_(*conditions)))
 
 

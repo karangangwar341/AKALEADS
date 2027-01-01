@@ -21,14 +21,15 @@ export function buildDefaultWhatsAppIntro(opts: {
   city?: string;
   auditScore?: number | null;
   lcpMs?: number | null;
+  isPlaceholder?: boolean;
   recommendedService?: string;
 }): string {
   const cityPart = opts.city ? ` in ${opts.city}` : "";
   const speedPart =
-    opts.lcpMs != null && opts.lcpMs > 3000
-      ? ` (we noticed mobile load time is around ${(opts.lcpMs / 1000).toFixed(1)}s)`
-      : opts.auditScore != null && opts.auditScore <= 30
+    opts.isPlaceholder
       ? ` (the domain currently shows a placeholder page)`
+      : opts.lcpMs != null && opts.lcpMs > 3000
+      ? ` (we noticed mobile load time is around ${(opts.lcpMs / 1000).toFixed(1)}s)`
       : "";
   const servicePart = opts.recommendedService || "a faster, modern website & enquiry setup";
   return (

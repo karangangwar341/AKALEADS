@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import Depends, Request
@@ -51,6 +52,12 @@ def get_current_user(
     session_row = db.scalar(select(UserSession).where(UserSession.jti == jti))
     if session_row is None or session_row.revoked or session_row.user_id != user_id:
         raise UnauthorizedError("Session is invalid or has been revoked; please sign in again")
+    if session_row.expires_at is not None:
+        exp = session_row.expires_at
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        if exp <= datetime.now(timezone.utc):
+            raise UnauthorizedError("Session has expired; please sign in again")
 
     user = db.get(User, user_id)
     if not user or not user.is_active:

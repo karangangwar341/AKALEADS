@@ -10,33 +10,13 @@ concurrency:
   group: autonomous-growth-cycle
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   run-cycle:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      PYTHONPATH: ${{ github.workspace }}/apps/api/src:${{ github.workspace }}
-      APP_ENV: production
-      AUTO_SEED: "false"
-      DEFAULT_AI_PROVIDER: openai
-      OPENAI_MODEL: gpt-4o-mini
-      AI_ENABLE_LLM_OUTREACH: "true"
-      AI_ENABLE_LLM_REPLY_FALLBACK: "true"
-      CRAWL_USE_BROWSER_FALLBACK: "true"
-      SEARCH_ENABLE_DDGS: "true"
-      APIFY_GOOGLE_MAPS_ACTOR: compass/crawler-google-places
-      EMAIL_PROVIDER: resend
-      EMAIL_FROM_ADDRESS: outreach@mail.akainnovations.com
-      OUTBOUND_ENFORCE_QUIET_HOURS: "true"
-      DATABASE_URL: ${{ secrets.DATABASE_URL }}
-      SECRET_KEY: ${{ secrets.SECRET_KEY }}
-      EMAIL_WEBHOOK_SECRET: ${{ secrets.EMAIL_WEBHOOK_SECRET }}
-      PUBLIC_INTAKE_API_KEY: ${{ secrets.PUBLIC_INTAKE_API_KEY }}
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
-      APIFY_API_KEY: ${{ secrets.APIFY_API_KEY }}
-      RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
-      PAGESPEED_API_KEY: ${{ secrets.PAGESPEED_API_KEY }}
     steps:
       - uses: actions/checkout@v4
 
@@ -51,6 +31,27 @@ jobs:
           playwright install --with-deps chromium
 
       - name: Run autonomous LangGraph growth cycle
+        env:
+          PYTHONPATH: ${{ github.workspace }}/apps/api/src:${{ github.workspace }}
+          APP_ENV: production
+          AUTO_SEED: "false"
+          DEFAULT_AI_PROVIDER: openai
+          OPENAI_MODEL: gpt-4o-mini
+          AI_ENABLE_LLM_OUTREACH: "true"
+          AI_ENABLE_LLM_REPLY_FALLBACK: "true"
+          CRAWL_USE_BROWSER_FALLBACK: "true"
+          SEARCH_ENABLE_DDGS: "true"
+          APIFY_GOOGLE_MAPS_ACTOR: compass/crawler-google-places
+          EMAIL_PROVIDER: resend
+          EMAIL_FROM_ADDRESS: outreach@mail.akainnovations.com
+          OUTBOUND_ENFORCE_QUIET_HOURS: "true"
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
+          APIFY_API_KEY: ${{ secrets.APIFY_API_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          PAGESPEED_API_KEY: ${{ secrets.PAGESPEED_API_KEY }}
         run: |
           python - <<'PY'
           import json

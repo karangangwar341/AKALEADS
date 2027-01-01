@@ -248,6 +248,7 @@ async def test_pipeline_no_website_queues_approval_with_exact_hash(isolated_db):
         "calculate_opportunity_score": "completed",
         "summarize_research": "completed",
         "draft_evidence_outreach": "completed",
+        "check_approval_eligibility": "completed",
         "create_approval_record": "completed",
     }
 
@@ -308,7 +309,8 @@ async def test_pipeline_with_safe_website_persists_audit_and_findings(isolated_d
     assert len(findings) == 1
     appr = db.get(Approval, __import__("uuid").UUID(result["approval_id"]))
     assert any("Appointment journey" in item["finding"] for item in appr.evidence_summary)
-    assert "Appointment journey" in appr.body
+    assert "unsubscribe" in appr.body.lower()
+    assert len(appr.body.strip()) >= 40
     outbox_types = {e.event_type for e in db.scalars(select(DomainEventOutbox)).all()}
     assert "website.audit.completed" in outbox_types
 

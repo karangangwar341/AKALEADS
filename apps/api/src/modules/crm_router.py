@@ -8,13 +8,22 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.enums import LeadStatus, OpportunityStage
-from core.exceptions import NotFoundError
+from core.exceptions import AppError, NotFoundError
 from core.responses import success_response
 from database.models import Activity, AuditLog, Lead, Meeting, Opportunity, Task, User
 from database.session import get_db
-from dependencies import get_current_user
+from dependencies import get_current_user, require_roles
 
 router = APIRouter(tags=["crm"])
+_VALID_OPP_STAGES = {s.value for s in OpportunityStage}
+_VALID_TASK_STATUSES = {"open", "in_progress", "done", "cancelled"}
+
+
+def _validate_http_url(url: str) -> str:
+    cleaned = (url or "").strip()
+    if cleaned and not cleaned.lower().startswith(("http://", "https://")):
+        raise AppError("INVALID_URL", "Meeting link must start with http:// or https://", 400)
+    return cleaned
 
 
 class OpportunityCreate(BaseModel):
@@ -22,7 +31,7 @@ class OpportunityCreate(BaseModel):
     title: str = Field(min_length=3)
     stage: str = OpportunityStage.DISCOVERY.value
     estimated_value_inr: float = 0.0
-    service_offering: str = "Doctor & Clinic Website Development"
+    service_offering: str = "Business Website & Web Application Development"
     expected_close_date: str | None = None
     notes: str = ""
 
@@ -78,14 +87,17 @@ def list_opportunities(db: Session = Depends(get_db), _: User = Depends(get_curr
 
 
 @router.post("/opportunities", status_code=201)
-def create_opportunity(payload: OpportunityCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def create_opportunity(payload: OpportunityCreate, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "owner", "sales"))):
     lead = db.get(Lead, payload.lead_id)
     if not lead:
         raise NotFoundError("Lead", str(payload.lead_id))
+    stage = payload.stage.strip().lower()
+    if stage not in _VALID_OPP_STAGES:
+        raise AppError("INVALID_STAGE", f"Stage must be one of: {', '.join(sorted(_VALID_OPP_STAGES))}", 400)
     opp = Opportunity(
         lead_id=lead.id,
         title=payload.title.strip(),
-        stage=payload.stage,
+        stage=stage,
         estimated_value_inr=payload.estimated_value_inr,
         service_offering=payload.service_offering,
         owner_name=user.full_name,
@@ -102,15 +114,18 @@ def create_opportunity(payload: OpportunityCreate, db: Session = Depends(get_db)
 
 
 @router.patch("/opportunities/{opportunity_id}")
-def update_opportunity(opportunity_id: UUID, payload: OpportunityUpdate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def update_opportunity(opportunity_id: UUID, payload: OpportunityUpdate, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "owner", "sales"))):
     opp = db.get(Opportunity, opportunity_id)
     if not opp:
         raise NotFoundError("Opportunity", str(opportunity_id))
     if payload.stage is not None:
-        opp.stage = payload.stage
+        stage = payload.stage.strip().lower()
+        if stage not in _VALID_OPP_STAGES:
+            raise AppError("INVALID_STAGE", f"Stage must be one of: {', '.join(sorted(_VALID_OPP_STAGES))}", 400)
+        opp.stage = stage
         lead = db.get(Lead, opp.lead_id)
-        if lead and payload.stage in {OpportunityStage.WON.value, OpportunityStage.LOST.value}:
-            lead.status = payload.stage
+        if lead and stage in {OpportunityStage.WON.value, OpportunityStage.LOST.value}:
+            lead.status = stage
     if payload.estimated_value_inr is not None:
         opp.estimated_value_inr = payload.estimated_value_inr
     if payload.won_lost_reason is not None:
@@ -141,7 +156,7 @@ def list_tasks(db: Session = Depends(get_db), _: User = Depends(get_current_user
 
 
 @router.post("/tasks", status_code=201)
-def create_task(payload: TaskCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def create_task(payload: TaskCreate, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "owner", "sales"))):
     task = Task(title=payload.title.strip(), lead_id=payload.lead_id, opportunity_id=payload.opportunity_id, due_date=payload.due_date, assignee_name=user.full_name)
     db.add(task)
     db.commit()
@@ -150,18 +165,21 @@ def create_task(payload: TaskCreate, db: Session = Depends(get_db), user: User =
 
 
 @router.patch("/tasks/{task_id}")
-def update_task(task_id: UUID, payload: TaskUpdate, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+def update_task(task_id: UUID, payload: TaskUpdate, db: Session = Depends(get_db), _: User = Depends(require_roles("admin", "owner", "sales"))):
     task = db.get(Task, task_id)
     if not task:
         raise NotFoundError("Task", str(task_id))
-    task.status = payload.status
+    status = payload.status.strip().lower()
+    if status not in _VALID_TASK_STATUSES:
+        raise AppError("INVALID_STATUS", f"Task status must be one of: {', '.join(sorted(_VALID_TASK_STATUSES))}", 400)
+    task.status = status
     db.commit()
     return success_response({"id": str(task.id), "status": task.status})
 
 
 @router.get("/meetings")
 def list_meetings(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
-    meetings = db.scalars(select(Meeting).order_by(Meeting.created_at.desc())).all()
+    meetings = db.scalars(select(Meeting).order_by(Meeting.created_at.desc()).limit(200)).all()
     items = []
     for m in meetings:
         lead = db.get(Lead, m.lead_id)
@@ -179,7 +197,7 @@ def list_meetings(db: Session = Depends(get_db), _: User = Depends(get_current_u
 
 
 @router.post("/meetings", status_code=201)
-def create_meeting(payload: MeetingCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def create_meeting(payload: MeetingCreate, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "owner", "sales"))):
     if not db.get(Lead, payload.lead_id):
         raise NotFoundError("Lead", str(payload.lead_id))
     meeting = Meeting(
@@ -188,7 +206,7 @@ def create_meeting(payload: MeetingCreate, db: Session = Depends(get_db), user: 
         title=payload.title.strip(),
         scheduled_at=payload.scheduled_at,
         timezone=payload.timezone,
-        meeting_link=payload.meeting_link,
+        meeting_link=_validate_http_url(payload.meeting_link),
     )
     db.add(meeting)
     db.add(Activity(lead_id=payload.lead_id, activity_type="meeting", summary=f"Scheduled meeting: {meeting.title}", actor_name=user.full_name))

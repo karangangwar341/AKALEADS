@@ -90,23 +90,23 @@ export function KPICard({
     <div className="erp-card overflow-hidden group hover:border-primary/30 transition-all duration-500 p-5 sm:p-6">
       <div className="flex items-start justify-between gap-3">
         <div className="space-y-1 min-w-0">
-          <p className="text-[10px] font-bold uppercase tracking-widest text-muted/70 group-hover:text-primary/80 transition-colors truncate">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-muted group-hover:text-primary transition-colors truncate">
             {label}
           </p>
-          <h3 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground tabular-nums">
+          <p className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground tabular-nums">
             {value}
-          </h3>
+          </p>
           {hint && (
             <p className="text-[11px] font-medium text-muted pt-1 truncate">{hint}</p>
           )}
           {trend !== undefined && (
             <div className="flex items-center gap-1.5 pt-2">
               <div
-                className={`flex items-center gap-0.5 px-2 py-0.5 rounded-md text-[9px] font-bold uppercase tracking-widest border ${
+                className={`flex items-center gap-0.5 px-2 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wide border ${
                   trendType === "up"
-                    ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/20"
+                    ? "bg-emerald-500/10 text-emerald-700 border-emerald-500/20"
                     : trendType === "down"
-                    ? "bg-rose-500/10 text-rose-600 border-rose-500/20"
+                    ? "bg-rose-500/10 text-rose-700 border-rose-500/20"
                     : "bg-slate-100 text-muted border-border"
                 }`}
               >
@@ -114,7 +114,7 @@ export function KPICard({
                 {trendType === "down" && <TrendingDown size={10} strokeWidth={3} />}
                 {trend > 0 ? `+${trend}%` : `${trend}%`}
               </div>
-              <span className="text-[9px] font-bold uppercase tracking-widest text-muted/50">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">
                 vs period
               </span>
             </div>

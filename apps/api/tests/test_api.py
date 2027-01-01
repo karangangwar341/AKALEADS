@@ -211,7 +211,7 @@ def test_full_prospect_pipeline_and_outbox():
         runs = c.get("/api/v1/agents/runs", headers=headers).json()["data"]
         matching = [r for r in runs if r["id"] == data["run_id"]]
         assert len(matching) == 1
-        assert len(matching[0]["steps"]) == 6
+        assert len(matching[0]["steps"]) == 7
 
         # Verify outbox events publish cleanly
         with SessionLocal() as db:

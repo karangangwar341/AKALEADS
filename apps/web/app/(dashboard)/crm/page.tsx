@@ -7,6 +7,7 @@ import { apiFetch, formatINR, formatLabel } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 import { CustomSelect } from "@/components/ui/custom-select";
 import { PipelineBar } from "@/components/crm/pipeline-bar";
+import { Banner, ErrorState, type BannerMessage } from "@/components/ui/feedback";
 
 const STAGES = [
   { id: "discovery", label: "Discovery" },
@@ -27,41 +28,65 @@ export default function CrmPage() {
   const [viewMode, setViewMode] = useState<"kanban" | "table">("kanban");
   const [dragOppId, setDragOppId] = useState<string | null>(null);
   const [dragOverStage, setDragOverStage] = useState<string | null>(null);
+  const [loadErr, setLoadErr] = useState("");
+  const [msg, setMsg] = useState<BannerMessage | null>(null);
 
   const load = async () => {
-    const [o, t, m, inb, ov] = await Promise.all([
-      apiFetch<any[]>("/opportunities"),
-      apiFetch<any[]>("/tasks"),
-      apiFetch<any[]>("/meetings"),
-      apiFetch<any[]>("/leads?direction=inbound"),
-      apiFetch<any>("/analytics/overview"),
-    ]);
-    setOpps(o);
-    setTasks(t);
-    setMeetings(m);
-    setInbound(inb);
-    setOverview(ov);
+    setLoadErr("");
+    try {
+      const [o, t, m, inb, ov] = await Promise.all([
+        apiFetch<any[]>("/opportunities"),
+        apiFetch<any[]>("/tasks"),
+        apiFetch<any[]>("/meetings"),
+        apiFetch<any[]>("/leads?direction=inbound"),
+        apiFetch<any>("/analytics/overview"),
+      ]);
+      setOpps(o);
+      setTasks(t);
+      setMeetings(m);
+      setInbound(inb);
+      setOverview(ov);
+    } catch (err: any) {
+      setLoadErr(err.message || "Failed to load CRM data.");
+    }
   };
 
-  useEffect(() => { load().catch(() => {}); }, []);
+  useEffect(() => { load(); }, []);
 
   const addTask = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTask.trim()) return;
-    await apiFetch("/tasks", { method: "POST", body: JSON.stringify({ title: newTask }) });
-    setNewTask("");
-    await load();
+    setMsg(null);
+    try {
+      await apiFetch("/tasks", { method: "POST", body: JSON.stringify({ title: newTask }) });
+      setNewTask("");
+      await load();
+    } catch (err: any) {
+      setMsg({ tone: "error", text: err.message || "Failed to create task." });
+    }
   };
 
   const toggleTask = async (t: any) => {
-    await apiFetch(`/tasks/${t.id}`, { method: "PATCH", body: JSON.stringify({ status: t.status === "done" ? "open" : "done" }) });
-    await load();
+    setMsg(null);
+    try {
+      await apiFetch(`/tasks/${t.id}`, { method: "PATCH", body: JSON.stringify({ status: t.status === "done" ? "open" : "done" }) });
+      await load();
+    } catch (err: any) {
+      setMsg({ tone: "error", text: err.message || "Failed to update task." });
+    }
   };
 
   const updateStage = async (id: string, stage: string) => {
+    const prevOpps = opps;
+    setMsg(null);
     setOpps((prev) => prev.map((o) => (o.id === id ? { ...o, stage } : o)));
-    await apiFetch(`/opportunities/${id}`, { method: "PATCH", body: JSON.stringify({ stage }) });
-    await load();
+    try {
+      await apiFetch(`/opportunities/${id}`, { method: "PATCH", body: JSON.stringify({ stage }) });
+      await load();
+    } catch (err: any) {
+      setOpps(prevOpps);
+      setMsg({ tone: "error", text: err.message || "Failed to update deal stage; reverted change." });
+    }
   };
 
   const handleDrop = async (stageId: string) => {
@@ -73,6 +98,15 @@ export default function CrmPage() {
     await updateStage(target.id, stageId);
   };
 
+  if (loadErr) {
+    return (
+      <div>
+        <PageHeader title="CRM & Pipeline" description="Unified inbound and outbound pipeline." />
+        <ErrorState message={loadErr} onRetry={load} />
+      </div>
+    );
+  }
+
   return (
     <div>
       <PageHeader
@@ -83,24 +117,26 @@ export default function CrmPage() {
             <button
               type="button"
               onClick={() => setViewMode("kanban")}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium ${
-                viewMode === "kanban" ? "bg-white text-emerald-600 shadow-sm" : "text-slate-600"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg font-medium ${
+                viewMode === "kanban" ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600"
               }`}
             >
-              <LayoutGrid className="h-3.5 w-3.5" /> Kanban
+              <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" /> Kanban
             </button>
             <button
               type="button"
               onClick={() => setViewMode("table")}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium ${
-                viewMode === "table" ? "bg-white text-emerald-600 shadow-sm" : "text-slate-600"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg font-medium ${
+                viewMode === "table" ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600"
               }`}
             >
-              <List className="h-3.5 w-3.5" /> Table
+              <List className="h-3.5 w-3.5" aria-hidden="true" /> Table
             </button>
           </div>
         }
       />
+
+      <Banner message={msg} onDismiss={() => setMsg(null)} className="mb-4" />
 
       {overview?.status_breakdown && (
         <div className="card p-5 mb-5">
@@ -150,8 +186,17 @@ export default function CrmPage() {
                     >
                       <div className="font-semibold text-slate-900 leading-snug">{o.title}</div>
                       <div className="text-[11px] text-slate-500 truncate">{o.business_name}</div>
-                      <div className="text-[11px] font-semibold text-emerald-600 tabular-nums pt-1">
+                      <div className="text-[11px] font-semibold text-emerald-700 tabular-nums pt-0.5">
                         {formatINR(o.estimated_value_inr)}
+                      </div>
+                      <div className="pt-1.5" onClick={(e) => e.stopPropagation()}>
+                        <CustomSelect
+                          compact
+                          value={o.stage}
+                          onChange={(val) => updateStage(o.id, val)}
+                          ariaLabel={`Move ${o.title} to stage`}
+                          options={STAGES.map((s) => ({ value: s.id, label: s.label }))}
+                        />
                       </div>
                     </div>
                   ))}
@@ -241,8 +286,9 @@ export default function CrmPage() {
         <div className="card p-4">
           <h2 className="text-sm font-semibold text-slate-900 mb-3">Sales Tasks</h2>
           <form onSubmit={addTask} className="flex gap-2 mb-3">
-            <input className="input" placeholder="Add follow-up task..." value={newTask} onChange={(e) => setNewTask(e.target.value)} />
-            <button type="submit" className="btn-primary shrink-0">Add</button>
+            <label htmlFor="crm-new-task" className="sr-only">New follow-up task</label>
+            <input id="crm-new-task" className="input" placeholder="Add follow-up task..." value={newTask} onChange={(e) => setNewTask(e.target.value)} />
+            <button type="submit" className="btn-primary shrink-0 min-h-[40px]">Add</button>
           </form>
           <div className="divide-y divide-slate-100">
             {tasks.map((t) => (

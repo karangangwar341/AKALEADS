@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
@@ -28,6 +29,7 @@ from security.rate_limit import SlidingWindowRateLimiter
 
 settings = get_settings()
 configure_logging()
+logger = logging.getLogger("aka.api")
 rate_limiter = SlidingWindowRateLimiter(max_requests=240, window_seconds=60)
 
 
@@ -64,12 +66,16 @@ app.add_middleware(
 async def add_request_id(request: Request, call_next):
     req_id = request.headers.get("X-Request-ID") or str(uuid4())
     request.state.request_id = req_id
+    # Prefer platform-set CF-Connecting-IP; otherwise take rightmost untrusted X-Forwarded-For hop
+    cf_ip = request.headers.get("CF-Connecting-IP", "").strip()
     raw_xff = request.headers.get("X-Forwarded-For", "")
-    client_ip = (
-        raw_xff.split(",")[0].strip()
-        if raw_xff
-        else (request.client.host if request.client else "unknown")
-    )
+    if cf_ip:
+        client_ip = cf_ip
+    elif raw_xff:
+        hops = [h.strip() for h in raw_xff.split(",") if h.strip()]
+        client_ip = hops[-1] if hops else (request.client.host if request.client else "unknown")
+    else:
+        client_ip = request.client.host if request.client else "unknown"
     path = request.url.path
     if path.endswith("/auth/login"):
         limit, bucket = 8, "login"
@@ -91,6 +97,8 @@ async def add_request_id(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if settings.is_production:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     if path.startswith(f"{settings.api_prefix}/auth"):
         response.headers["Cache-Control"] = "no-store"
         response.headers["Pragma"] = "no-cache"
@@ -120,13 +128,15 @@ async def handle_validation_error(request: Request, exc: RequestValidationError)
 
 @app.exception_handler(Exception)
 async def handle_unexpected_error(request: Request, exc: Exception):
+    req_id = getattr(request.state, "request_id", None)
+    logger.exception("unhandled_api_error request_id=%s path=%s", req_id, request.url.path)
     # Never leak stack traces or internal exception messages to API callers
     return JSONResponse(
         status_code=500,
         content=error_response(
             "INTERNAL_ERROR",
             "An unexpected internal error occurred",
-            request_id=getattr(request.state, "request_id", None),
+            request_id=req_id,
         ),
     )
 

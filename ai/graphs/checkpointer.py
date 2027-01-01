@@ -88,13 +88,15 @@ def get_checkpointer() -> tuple[Any, str]:
                 logger.info("langgraph.checkpointer initialized backend=postgres_saver")
                 return _cached_saver, _cached_backend
             except Exception as exc:
-                logger.warning("langgraph.postgres_checkpointer_failed falling back to MemorySaver: %s", exc)
+                logger.warning("langgraph.postgres_checkpointer_failed using transient MemorySaver fallback: %s", type(exc).__name__)
                 if _pg_pool is not None:
                     try:
                         _pg_pool.close()
                     except Exception:
                         pass
                     _pg_pool = None
+                # Do NOT permanently cache MemorySaver when Postgres is configured so transient outages recover
+                return MemorySaver(), "memory_saver_transient"
 
         _cached_saver = MemorySaver()
         _cached_backend = "memory_saver"

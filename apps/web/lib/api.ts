@@ -12,7 +12,20 @@ export interface AuthUser {
 
 function isCookieOnlyProd(): boolean {
   if (typeof window === "undefined") return false;
-  return window.location.hostname.endsWith("akainnovations.com");
+  const h = window.location.hostname;
+  return h !== "localhost" && h !== "127.0.0.1";
+}
+
+export function safeHref(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : null;
+  } catch {
+    return null;
+  }
 }
 
 export function getToken(): string | null {
@@ -47,8 +60,10 @@ type CacheEntry = { data: any; timestamp: number };
 const _getCache = new Map<string, CacheEntry>();
 const _inFlightGets = new Map<string, Promise<any>>();
 const DEFAULT_CACHE_TTL_MS = 60 * 1000; // 60s fresh window across page transitions
+let _cacheEpoch = 0;
 
 export function clearApiCache(): void {
+  _cacheEpoch += 1;
   _getCache.clear();
   _inFlightGets.clear();
 }
@@ -112,6 +127,7 @@ export async function apiFetch<T = any>(path: string, init: RequestInit = {}): P
     headers.set("Authorization", `Bearer ${token}`);
   }
 
+  const reqEpoch = _cacheEpoch;
   const runner = (async () => {
     _inFlightCount += 1;
     _notifyLoading();
@@ -128,10 +144,14 @@ export async function apiFetch<T = any>(path: string, init: RequestInit = {}): P
         throw new Error(msg);
       }
       if (isGet) {
-        _getCache.set(cacheKey, { data: json.data, timestamp: Date.now() });
+        if (reqEpoch === _cacheEpoch) {
+          _getCache.set(cacheKey, { data: json.data, timestamp: Date.now() });
+        }
       } else {
-        // Invalidate GET cache after any mutation so fresh server state is always reflected
+        // Invalidate GET cache and advance epoch so stale in-flight GETs cannot repopulate cache or coalesce
+        _cacheEpoch += 1;
         _getCache.clear();
+        _inFlightGets.clear();
       }
       return json.data as T;
     } finally {

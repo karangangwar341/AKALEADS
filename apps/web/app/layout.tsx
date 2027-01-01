@@ -10,7 +10,7 @@ const outfit = Outfit({
 });
 
 export const viewport: Viewport = {
-  themeColor: "#040533",
+  themeColor: "#0f172a",
 };
 
 export const metadata: Metadata = {
@@ -35,7 +35,15 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`${outfit.variable} h-full antialiased`} suppressHydrationWarning>
-      <body className="font-sans min-h-screen bg-surface text-foreground overflow-x-hidden grain">
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html:
+              "try{if(localStorage.getItem('aka_ge_theme')==='dark'){document.documentElement.classList.add('dark-theme');}}catch(e){}",
+          }}
+        />
+      </head>
+      <body className="font-sans min-h-screen bg-surface text-foreground overflow-x-clip">
         <QueryProvider>{children}</QueryProvider>
       </body>
     </html>

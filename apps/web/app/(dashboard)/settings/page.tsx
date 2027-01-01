@@ -88,6 +88,28 @@ export default function SettingsPage() {
     }
   };
 
+  const changeRole = async (u: any, role: string) => {
+    setInviteMsg("");
+    try {
+      await apiFetch(`/users/${u.id}`, { method: "PATCH", body: JSON.stringify({ role }) });
+      setInviteMsg(`Updated role for ${u.full_name} to ${role}.`);
+      await load();
+    } catch (err: any) {
+      setInviteMsg(err.message);
+    }
+  };
+
+  const removeSuppress = async (id: string) => {
+    setMsg("");
+    try {
+      await apiFetch(`/suppression/${id}`, { method: "DELETE" });
+      setMsg("Removed entry from suppression list.");
+      await load();
+    } catch (err: any) {
+      setMsg(err.message);
+    }
+  };
+
   const toggleMember = async (u: any) => {
     setInviteMsg("");
     try {
@@ -237,7 +259,22 @@ export default function SettingsPage() {
                 <tr key={u.id}>
                   <td className="py-2 pr-3 font-medium text-slate-900">{u.full_name}</td>
                   <td className="py-2 pr-3 font-mono text-slate-600">{u.email}</td>
-                  <td className="py-2 pr-3"><StatusBadge value={u.role} /></td>
+                  <td className="py-2 pr-3">
+                    <CustomSelect
+                      compact
+                      ariaLabel={`Role for ${u.full_name}`}
+                      value={u.role}
+                      onChange={(val) => changeRole(u, val)}
+                      options={[
+                        { value: "sales", label: "Sales" },
+                        { value: "reviewer", label: "Reviewer" },
+                        { value: "analyst", label: "Analyst" },
+                        { value: "operator", label: "Operator" },
+                        { value: "admin", label: "Admin" },
+                        { value: "owner", label: "Owner" },
+                      ]}
+                    />
+                  </td>
                   <td className="py-2 pr-3">{u.is_active ? "Active" : "Disabled"}</td>
                   <td className="py-2 text-right">
                     <button type="button" onClick={() => toggleMember(u)} className="text-brand-700 hover:underline font-medium">
@@ -262,7 +299,7 @@ export default function SettingsPage() {
         {msg && <div className="px-4 py-2 bg-brand-50 text-xs text-brand-800 border-b border-teal-100">{msg}</div>}
         <table className="w-full text-sm text-left">
           <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600 uppercase">
-            <tr><th className="px-4 py-2.5">Email</th><th className="px-4 py-2.5">Reason</th><th className="px-4 py-2.5">Source</th><th className="px-4 py-2.5">Recorded</th></tr>
+            <tr><th className="px-4 py-2.5">Email</th><th className="px-4 py-2.5">Reason</th><th className="px-4 py-2.5">Source</th><th className="px-4 py-2.5">Recorded</th><th className="px-4 py-2.5 text-right">Action</th></tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {suppressions.map((s) => (
@@ -271,6 +308,11 @@ export default function SettingsPage() {
                 <td className="px-4 py-2.5"><StatusBadge value={s.reason} /></td>
                 <td className="px-4 py-2.5 text-slate-600 text-xs">{s.source}</td>
                 <td className="px-4 py-2.5 text-slate-500 text-xs">{new Date(s.created_at).toLocaleString()}</td>
+                <td className="px-4 py-2.5 text-right">
+                  <button type="button" onClick={() => removeSuppress(s.id)} className="text-xs font-medium text-rose-700 hover:underline">
+                    Remove
+                  </button>
+                </td>
               </tr>
             ))}
           </tbody>

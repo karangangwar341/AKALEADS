@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ai.model_gateway.gateway import ModelGateway
@@ -110,9 +110,17 @@ def _serialize_conversation(c: Conversation, db: Session, include_messages: bool
 
 def _cancel_pending_for_email(db: Session, email: str) -> int:
     norm = email.lower().strip()
+    if norm.startswith("*@"):
+        domain = norm[2:].strip()
+        if not domain:
+            return 0
+        escaped = domain.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        match_clause = func.lower(Message.recipient).like(f"%@{escaped}", escape="\\")
+    else:
+        match_clause = func.lower(Message.recipient) == norm
     pending = db.scalars(
         select(Message).where(
-            Message.recipient == norm,
+            match_clause,
             Message.direction == MessageDirection.OUTBOUND.value,
             Message.status.in_(["draft", "pending_approval", "approved", "queued"]),
         )
@@ -141,7 +149,7 @@ def create_reply_draft(
     conversation_id: UUID,
     payload: DraftOrSendReplyRequest,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_roles("admin", "owner", "sales")),
 ):
     conv = db.get(Conversation, conversation_id)
     if not conv:
@@ -461,7 +469,7 @@ def qualify_conversation(
     conversation_id: UUID,
     auto_create_opportunity: bool = False,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_roles("admin", "owner", "sales")),
 ):
     """Agent 8 — Sales Qualifier extracting commercial intent, budget, urgency & meeting readiness."""
     conv = db.get(Conversation, conversation_id)
@@ -554,8 +562,10 @@ def simulate_inbound_reply(
     conversation_id: UUID,
     payload: SimulateReplyRequest,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_roles("admin", "owner")),
 ):
+    if get_settings().is_production:
+        raise AppError("FORBIDDEN", "Simulated replies are disabled in production", 403)
     conv = db.get(Conversation, conversation_id)
     if not conv:
         raise NotFoundError("Conversation", str(conversation_id))
@@ -578,6 +588,9 @@ def simulate_inbound_reply(
     })
 
 
+_ALLOWED_EMAIL_PROVIDERS = {"resend", "postmark", "generic", "sendgrid"}
+
+
 @router.post("/webhooks/email/{provider}")
 async def email_webhook(
     provider: str,
@@ -588,13 +601,19 @@ async def email_webhook(
     svix_signature: str = Header(default=""),
     db: Session = Depends(get_db),
 ):
+    provider = provider.lower().strip()
+    settings = get_settings()
+    allowed_providers = _ALLOWED_EMAIL_PROVIDERS if settings.is_production else (_ALLOWED_EMAIL_PROVIDERS | {"console"})
+    if provider not in allowed_providers:
+        raise AppError("INVALID_PROVIDER", f"Unsupported email webhook provider: {provider}", 400)
     raw_body = await request.body()
     if len(raw_body) > 512_000:
         raise AppError("PAYLOAD_TOO_LARGE", "Webhook payload exceeds 512 KB limit", 413)
-    settings = get_settings()
 
     if svix_id or svix_timestamp or svix_signature:
-        secret = settings.resend_webhook_secret or settings.email_webhook_secret
+        secret = settings.resend_webhook_secret
+        if not secret:
+            raise UnauthorizedError("Svix webhook secret is not configured")
         if not verify_svix_signature(raw_body, svix_id, svix_timestamp, svix_signature, secret):
             raise UnauthorizedError("Invalid Svix webhook signature")
     else:
@@ -719,17 +738,22 @@ def list_suppression(db: Session = Depends(get_db), _: User = Depends(get_curren
 
 
 @router.post("/suppression", status_code=201)
-def add_suppression(payload: SuppressionCreateRequest, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def add_suppression(payload: SuppressionCreateRequest, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "owner", "sales", "reviewer"))):
     norm = payload.email.lower().strip()
-    existing = db.scalar(select(SuppressionEntry).where(SuppressionEntry.email == norm))
+    existing = db.scalar(select(SuppressionEntry).where(func.lower(SuppressionEntry.email) == norm))
     if existing:
         return success_response({"id": str(existing.id), "email": existing.email, "status": "already_suppressed"})
     domain = norm.split("@", 1)[1] if "@" in norm else ""
     entry = SuppressionEntry(email=norm, domain=domain, reason=payload.reason, source=f"manual:{user.email}")
     db.add(entry)
     cancelled = _cancel_pending_for_email(db, norm)
-    # Mark matching leads suppressed
-    matching_leads = db.scalars(select(Lead).where(Lead.email == norm)).all()
+    # Mark matching leads suppressed (case-insensitive + wildcard domain support)
+    if norm.startswith("*@") and domain:
+        escaped = domain.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        lead_match = func.lower(Lead.email).like(f"%@{escaped}", escape="\\")
+    else:
+        lead_match = func.lower(Lead.email) == norm
+    matching_leads = db.scalars(select(Lead).where(lead_match)).all()
     for lead in matching_leads:
         lead.status = LeadStatus.SUPPRESSED.value
     db.add(AuditLog(actor_email=user.email, action="suppression.added", resource_type="suppression", details={"email": norm, "cancelled": cancelled}))

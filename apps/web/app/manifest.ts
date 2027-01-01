@@ -8,8 +8,8 @@ export default function manifest(): MetadataRoute.Manifest {
       "AI-powered business development and healthcare prospect intelligence platform for AKA Innovations",
     start_url: "/overview",
     display: "standalone",
-    background_color: "#040533",
-    theme_color: "#040533",
+    background_color: "#0f172a",
+    theme_color: "#0f172a",
     icons: [
       {
         src: "/icon-192.png",

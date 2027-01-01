@@ -47,11 +47,18 @@ class ApifyGoogleMapsProvider:
         }
         try:
             async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-                resp = await client.post(url, params={"token": self.api_key}, json=payload)
+                resp = await client.post(
+                    url,
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    json=payload,
+                )
                 resp.raise_for_status()
                 items = resp.json()
+        except httpx.HTTPStatusError as exc:
+            logger.warning("apify.search_failed query=%r status=%s", query, exc.response.status_code)
+            return []
         except Exception as exc:
-            logger.warning("apify.search_failed query=%r error=%s", query, exc)
+            logger.warning("apify.search_failed query=%r error_type=%s", query, type(exc).__name__)
             return []
 
         if not isinstance(items, list):

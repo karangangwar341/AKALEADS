@@ -167,6 +167,7 @@ export function CustomSelect({
                 <input
                   ref={searchRef}
                   type="text"
+                  aria-label="Filter options"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="Filter options..."
@@ -240,8 +241,8 @@ export function CustomSelect({
           borderColor: open ? "var(--primary)" : "var(--border-light)",
           color: selected ? "var(--ink)" : "var(--ink-light)",
         }}
-        className={`w-full inline-flex items-center justify-between gap-2 rounded-xl border text-left transition-all focus:outline-none focus:ring-2 focus:ring-emerald-500/30 disabled:opacity-50 disabled:cursor-not-allowed ${
-          compact ? "px-2.5 py-1.5 text-xs" : "px-3 py-2 text-sm"
+        className={`w-full inline-flex items-center justify-between gap-2 rounded-xl border text-left transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-500/30 disabled:opacity-50 disabled:cursor-not-allowed ${
+          compact ? "px-2.5 py-1.5 text-xs min-h-[36px]" : "px-3 py-2 text-sm min-h-[40px]"
         } ${triggerClassName}`}
       >
         <span className="truncate font-medium">

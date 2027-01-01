@@ -6,36 +6,59 @@ import Link from "next/link";
 import { ArrowLeft, Download, Eye, Share2 } from "lucide-react";
 import { API_BASE, apiFetch, formatLabel, getToken } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
+import { Banner, ErrorState, type BannerMessage } from "@/components/ui/feedback";
 
 export default function AuditDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [audit, setAudit] = useState<any>(null);
+  const [loadErr, setLoadErr] = useState("");
   const [exporting, setExporting] = useState(false);
   const [sharing, setSharing] = useState(false);
-  const [exportMsg, setExportMsg] = useState("");
+  const [exportMsg, setExportMsg] = useState<BannerMessage | null>(null);
 
   const copyShareLink = async () => {
     setSharing(true);
-    setExportMsg("");
+    setExportMsg(null);
     try {
       const res = await apiFetch<any>(`/audits/${id}/share-link`, { method: "POST" });
       const fullUrl = `${window.location.origin}${res.share_path}`;
-      await navigator.clipboard?.writeText(fullUrl).catch(() => {});
-      setExportMsg(`Shareable link copied (expires ${new Date(res.expires_at).toLocaleDateString()}): ${fullUrl}`);
+      let copied = false;
+      if (navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(fullUrl);
+          copied = true;
+        } catch {
+          copied = false;
+        }
+      }
+      const exp = new Date(res.expires_at).toLocaleDateString();
+      setExportMsg({
+        tone: copied ? "success" : "info",
+        text: copied
+          ? `Shareable link copied (expires ${exp}): ${fullUrl}`
+          : `Shareable link created (copy manually, expires ${exp}): ${fullUrl}`,
+      });
     } catch (err: any) {
-      setExportMsg(err?.message || "Could not create share link.");
+      setExportMsg({ tone: "error", text: err?.message || "Could not create share link." });
     } finally {
       setSharing(false);
     }
   };
 
+  const loadAudit = () => {
+    setLoadErr("");
+    apiFetch(`/audits/${id}`)
+      .then(setAudit)
+      .catch((err) => setLoadErr(err.message || "Failed to load audit report."));
+  };
+
   useEffect(() => {
-    apiFetch(`/audits/${id}`).then(setAudit).catch((err) => setExportMsg(err.message));
+    loadAudit();
   }, [id]);
 
   const exportReport = async () => {
     setExporting(true);
-    setExportMsg("");
+    setExportMsg(null);
     try {
       const token = getToken();
       const resp = await fetch(`${API_BASE}/audits/${id}/report`, {
@@ -59,14 +82,24 @@ export default function AuditDetailPage() {
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setExportMsg("HTML report downloaded.");
+      setExportMsg({ tone: "success", text: "HTML report downloaded." });
     } catch (err: any) {
-      setExportMsg(err?.message || "Could not export HTML report.");
+      setExportMsg({ tone: "error", text: err?.message || "Could not export HTML report." });
     } finally {
       setExporting(false);
     }
   };
 
+  if (loadErr) {
+    return (
+      <div>
+        <Link href="/audits" className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800 mb-2">
+          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> Back to Website Audits
+        </Link>
+        <ErrorState message={loadErr} onRetry={loadAudit} />
+      </div>
+    );
+  }
   if (!audit) return <div className="text-sm text-slate-500">Loading audit report...</div>;
   const psi = audit.page_metadata?.pagespeed || {};
 
@@ -94,9 +127,7 @@ export default function AuditDetailPage() {
         }
       />
 
-      {exportMsg && (
-        <div className="mb-4 rounded-md bg-brand-50 border border-teal-200 px-3 py-2 text-xs text-brand-800">{exportMsg}</div>
-      )}
+      <Banner message={exportMsg} onDismiss={() => setExportMsg(null)} className="mb-4" />
 
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-3 mb-5">
         <div className="card p-4">

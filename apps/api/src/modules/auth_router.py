@@ -2,15 +2,17 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import InvalidTokenError
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from config import get_settings
-from core.exceptions import PolicyViolationError, UnauthorizedError
+from core.exceptions import AppError, ConflictError, NotFoundError, PolicyViolationError, UnauthorizedError
 from core.responses import success_response
 from database.models import AuditLog, User, UserSession
 from database.session import get_db
@@ -19,6 +21,7 @@ from security.auth import create_access_token, decode_access_token, hash_passwor
 
 router = APIRouter(tags=["auth"])
 _opt_bearer = HTTPBearer(auto_error=False)
+_DUMMY_HASH = hash_password("timing-pad-not-a-real-password-0!")
 
 
 class LoginRequest(BaseModel):
@@ -29,7 +32,8 @@ class LoginRequest(BaseModel):
 @router.post("/auth/login")
 def login(payload: LoginRequest, response: Response, db: Session = Depends(get_db)):
     user = db.scalar(select(User).where(User.email == payload.email.lower().strip()))
-    if not user or not user.is_active or not verify_password(payload.password, user.hashed_password):
+    pw_ok = verify_password(payload.password, user.hashed_password if user else _DUMMY_HASH)
+    if not user or not user.is_active or not pw_ok:
         raise UnauthorizedError("Invalid email or password")
     token, jti, expires_at = create_access_token(subject=str(user.id), role=user.role, email=user.email)
     db.add(UserSession(user_id=user.id, jti=jti, expires_at=expires_at))
@@ -48,8 +52,7 @@ def login(payload: LoginRequest, response: Response, db: Session = Depends(get_d
         max_age=settings.access_token_expire_minutes * 60,
         path="/",
     )
-    return success_response({
-        "access_token": token,
+    resp_data = {
         "token_type": "bearer",
         "user": {
             "id": str(user.id),
@@ -57,7 +60,10 @@ def login(payload: LoginRequest, response: Response, db: Session = Depends(get_d
             "full_name": user.full_name,
             "role": user.role,
         },
-    })
+    }
+    if not settings.is_production:
+        resp_data["access_token"] = token
+    return success_response(resp_data)
 
 
 @router.post("/auth/logout")
@@ -83,10 +89,14 @@ def logout(
         except InvalidTokenError:
             pass
     settings = get_settings()
+    secure_cookie = settings.auth_cookie_secure if settings.auth_cookie_secure is not None else settings.is_production
     response.delete_cookie(
         key=settings.auth_cookie_name,
         domain=settings.auth_cookie_domain.strip() or None,
         path="/",
+        httponly=True,
+        samesite="lax",
+        secure=secure_cookie,
     )
     return success_response({"logged_out": True, "session_revoked": revoked})
 
@@ -162,7 +172,7 @@ def list_user_options(db: Session = Depends(get_db), _: User = Depends(get_curre
 
 
 class UserCreateRequest(BaseModel):
-    email: str = Field(min_length=4, max_length=255)
+    email: EmailStr
     full_name: str = Field(min_length=2, max_length=255)
     role: str = "sales"
     password: str = Field(min_length=12, max_length=200)
@@ -191,13 +201,12 @@ def invite_user(
     db: Session = Depends(get_db),
     actor: User = Depends(require_roles("admin", "owner")),
 ):
-    from core.exceptions import AppError, ConflictError
-    from security.auth import hash_password
-
     email = payload.email.strip().lower()
     role = payload.role.strip().lower()
     if role not in _ALLOWED_ROLES:
         raise AppError("INVALID_ROLE", f"Role must be one of: {', '.join(sorted(_ALLOWED_ROLES))}", 400)
+    if role in {"owner", "admin"} and actor.role != "owner":
+        raise PolicyViolationError("Only an owner can invite owner or admin accounts")
     if db.scalar(select(User).where(User.email == email)):
         raise ConflictError(f"User with email '{email}' already exists")
     u = User(
@@ -216,25 +225,34 @@ def invite_user(
 
 @router.patch("/users/{user_id}")
 def update_user(
-    user_id: str,
+    user_id: UUID,
     payload: UserUpdateRequest,
     db: Session = Depends(get_db),
     actor: User = Depends(require_roles("admin", "owner")),
 ):
-    from uuid import UUID
-    from core.exceptions import AppError, NotFoundError
-
-    u = db.get(User, UUID(user_id))
+    u = db.get(User, user_id)
     if not u:
-        raise NotFoundError("User", user_id)
+        raise NotFoundError("User", str(user_id))
+    if u.role == "owner" and actor.role != "owner":
+        raise PolicyViolationError("Only an owner can modify owner accounts")
     if payload.role is not None:
         role = payload.role.strip().lower()
         if role not in _ALLOWED_ROLES:
             raise AppError("INVALID_ROLE", f"Invalid role: {role}", 400)
+        if (role == "owner" or (role == "admin" and u.role != "admin")) and actor.role != "owner":
+            raise PolicyViolationError("Only an owner can grant owner or admin roles")
+        if u.role == "owner" and role != "owner":
+            active_owners = int(db.scalar(select(func.count(User.id)).where(User.role == "owner", User.is_active.is_(True))) or 0)
+            if active_owners <= 1:
+                raise AppError("INVALID_ACTION", "Cannot demote the last active owner", 400)
         u.role = role
     if payload.is_active is not None:
         if u.id == actor.id and not payload.is_active:
             raise AppError("INVALID_ACTION", "You cannot deactivate your own account", 400)
+        if u.role == "owner" and not payload.is_active:
+            active_owners = int(db.scalar(select(func.count(User.id)).where(User.role == "owner", User.is_active.is_(True))) or 0)
+            if active_owners <= 1:
+                raise AppError("INVALID_ACTION", "Cannot deactivate the last active owner", 400)
         u.is_active = payload.is_active
     db.add(AuditLog(actor_email=actor.email, action="user.updated", resource_type="user", resource_id=str(u.id)))
     db.commit()

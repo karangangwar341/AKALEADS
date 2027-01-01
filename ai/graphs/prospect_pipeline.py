@@ -548,23 +548,22 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
 def _node_check_approval_eligibility(state: ProspectState) -> dict[str, Any]:
     db, owns = _get_db()
     try:
+        t0 = time.perf_counter()
+        run_id = UUID(state["run_id"])
         lead = db.get(Lead, UUID(state["lead_id"]))
-        suppressed_email = False
-        if lead and lead.email:
-            suppressed_email = (
-                db.scalar(
-                    select(SuppressionEntry).where(SuppressionEntry.email == lead.email.lower().strip())
-                )
-                is not None
-            )
+        suppressed_email = bool(lead and lead.email and is_recipient_suppressed(db, lead.email))
         suppressed = suppressed_email or (lead is not None and lead.status == LeadStatus.SUPPRESSED.value)
         if suppressed:
+            _record_step(db, run_id, "check_approval_eligibility", "completed", t0, {"eligible": False, "reason": "suppressed"})
             return {"eligible_for_approval": False, "skip_reason": "suppressed"}
         if not lead or not lead.email:
+            _record_step(db, run_id, "check_approval_eligibility", "completed", t0, {"eligible": False, "reason": "missing_email"})
             return {"eligible_for_approval": False, "skip_reason": "missing_email"}
+        _record_step(db, run_id, "check_approval_eligibility", "completed", t0, {"eligible": True})
         return {"eligible_for_approval": True, "skip_reason": None}
     finally:
         if owns:
+            db.commit()
             db.close()
 
 
@@ -585,7 +584,7 @@ def _node_create_approval_record(state: ProspectState) -> dict[str, Any]:
         appr = Approval(
             lead_id=lead.id,
             campaign_id=campaign_id,
-            recipient_email=lead.email,
+            recipient_email=lead.email.lower().strip(),
             subject=draft["email_subject"],
             body=draft["email_body"],
             content_hash=chash,

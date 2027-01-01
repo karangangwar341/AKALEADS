@@ -94,9 +94,12 @@ async def fetch_pagespeed_metrics(
             last_err = f"{type(exc).__name__} after {cur_timeout}s"
             if attempt_idx == 0:
                 continue
+        except httpx.HTTPStatusError as exc:
+            last_err = f"HTTP {exc.response.status_code} from PageSpeed API"
+            break
         except Exception as exc:
-            detail = str(exc).strip()
-            last_err = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+            # Never persist raw str(exc) because HTTP client errors can contain request URLs with ?key=...
+            last_err = f"{type(exc).__name__} contacting PageSpeed API"
             break
     return PageSpeedMetrics(
         status="failed",

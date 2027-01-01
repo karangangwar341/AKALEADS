@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.enums import ApprovalStatus, CampaignStatus, LeadStatus, MessageDirection
-from database.models import Approval, ApprovalEvent, Campaign, Conversation, Lead, Message
+from database.models import Approval, ApprovalEvent, Campaign, Conversation, Lead, Message, ProviderAccount
 from integrations.email.policy import check_campaign_send_limit, is_recipient_suppressed, is_within_quiet_hours
 from security.auth import compute_content_hash
 
@@ -30,6 +30,12 @@ def queue_eligible_followups(
 
     cutoff = now - timedelta(days=min_days_since_last_send)
     convs = db.scalars(select(Conversation).where(Conversation.status == "open")).all()
+
+    ws_row = db.scalar(select(ProviderAccount).where(ProviderAccount.provider_name == "workspace_config"))
+    ws_cfg = (ws_row.config_summary or {}) if ws_row else {}
+    signature = (ws_cfg.get("email_signature") or "Best regards,\nAKA Innovations").strip()
+    booking_url = (ws_cfg.get("booking_url") or "").strip()
+    booking_line = f"\nIf convenient, you can book a quick intro call here: {booking_url}\n" if booking_url else ""
 
     queued = 0
     skipped = 0
@@ -70,20 +76,24 @@ def queue_eligible_followups(
         if sent_at > cutoff:
             continue
 
-        # Skip if there is already a pending follow-up approval for this lead
-        existing_pending = db.scalar(
-            select(Approval.id).where(Approval.lead_id == lead.id, Approval.status == ApprovalStatus.PENDING.value).limit(1)
+        # Skip if a follow-up has already been queued/sent/rejected for this lead+subject
+        existing_followup = db.scalar(
+            select(Approval.id).where(
+                Approval.lead_id == lead.id,
+                (Approval.status == ApprovalStatus.PENDING.value) | (Approval.subject == f"Follow-up: {conv.subject}"),
+            ).limit(1)
         )
-        if existing_pending:
+        if existing_followup:
             skipped += 1
             continue
 
         subj = f"Follow-up: {conv.subject}"
         body = (
             f"Hello Team {lead.business_name},\n\n"
-            f"Just following up briefly on our earlier note regarding website improvement ideas for your clinic. "
-            f"Happy to share the concise summary if useful.\n\n"
-            f"Best regards,\nAKA Innovations\n"
+            f"Just following up briefly on our earlier note regarding website improvement ideas for your business. "
+            f"Happy to share the concise summary if useful.\n"
+            f"{booking_line}\n"
+            f"{signature}\n"
             f"Reply 'unsubscribe' at any time if you prefer not to hear from us."
         )
         chash = compute_content_hash(lead.email, subj, body)

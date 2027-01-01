@@ -124,6 +124,8 @@ def search_web(query: str, *, max_results: int = 5, timeout: int = 10) -> list[d
         results: list[dict[str, str]] = []
         for item in raw:
             href = str(item.get("href") or item.get("url") or "").strip()
+            if not href.lower().startswith(("http://", "https://")):
+                continue
             title = str(item.get("title") or "").strip()
             snippet = str(item.get("body") or item.get("snippet") or "").strip()
             if href and title:

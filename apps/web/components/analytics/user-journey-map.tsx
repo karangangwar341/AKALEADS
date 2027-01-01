@@ -111,10 +111,10 @@ export function UserJourneyMap({ data }: { data: UserJourneyData }) {
       <div className="overflow-x-auto rounded-lg border border-slate-200 bg-slate-50/70">
         <svg viewBox="0 0 1440 730" className="w-full min-w-[780px] h-[420px]" role="img" aria-label="User navigation journey flow map">
           {/* Stage column headers */}
-          <text x="100" y="30" textAnchor="middle" className="fill-slate-400 text-[11px] font-semibold uppercase">Entry</text>
-          <text x="400" y="30" textAnchor="middle" className="fill-slate-400 text-[11px] font-semibold uppercase">School ERP Suite</text>
-          <text x="720" y="30" textAnchor="middle" className="fill-slate-400 text-[11px] font-semibold uppercase">Services & Products</text>
-          <text x="1040" y="30" textAnchor="middle" className="fill-slate-400 text-[11px] font-semibold uppercase">Guides & Blog</text>
+          <text x="100" y="30" textAnchor="middle" className="fill-slate-600 dark-label text-[11px] font-semibold uppercase">Entry</text>
+          <text x="400" y="30" textAnchor="middle" className="fill-slate-600 dark-label text-[11px] font-semibold uppercase">School ERP Suite</text>
+          <text x="720" y="30" textAnchor="middle" className="fill-slate-600 dark-label text-[11px] font-semibold uppercase">Services & Products</text>
+          <text x="1040" y="30" textAnchor="middle" className="fill-slate-600 dark-label text-[11px] font-semibold uppercase">Guides & Blog</text>
           <text x="1320" y="30" textAnchor="middle" className="fill-emerald-600 text-[11px] font-semibold uppercase">Conversion</text>
 
           {/* Transition curves */}
@@ -147,25 +147,37 @@ export function UserJourneyMap({ data }: { data: UserJourneyData }) {
             return (
               <g
                 key={n.id}
+                role="button"
+                tabIndex={0}
+                aria-label={`${n.name}: ${n.visits} views, ${n.inflow} in, ${n.outflow} out`}
                 transform={`translate(${c.x - 80}, ${c.y - 24})`}
                 opacity={isActive ? 1 : 0.25}
-                className="cursor-pointer transition-opacity"
+                className="cursor-pointer transition-opacity focus:outline-none"
                 onMouseEnter={() => setFocusId(n.id)}
                 onMouseLeave={() => setFocusId(null)}
+                onFocus={() => setFocusId(n.id)}
+                onBlur={() => setFocusId(null)}
+                onClick={() => setFocusId((cur) => (cur === n.id ? null : n.id))}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setFocusId((cur) => (cur === n.id ? null : n.id));
+                  }
+                }}
               >
                 <rect
                   width="160"
                   height="48"
                   rx="8"
-                  fill="#ffffff"
-                  stroke={focusId === n.id ? c.color : "#cbd5e1"}
+                  style={{ fill: "var(--card)" }}
+                  stroke={focusId === n.id ? c.color : "#94a3b8"}
                   strokeWidth={focusId === n.id ? 2 : 1}
                 />
                 <rect width="4" height="48" rx="2" fill={c.color} />
-                <text x="12" y="20" className="fill-slate-900 text-[11px] font-semibold">
+                <text x="12" y="20" style={{ fill: "var(--ink)" }} className="text-[11px] font-semibold">
                   {n.name.length > 20 ? `${n.name.slice(0, 19)}…` : n.name}
                 </text>
-                <text x="12" y="36" className="fill-slate-500 text-[10px]">
+                <text x="12" y="36" style={{ fill: "var(--ink-light)" }} className="text-[10px]">
                   {n.visits} views · in {n.inflow} / out {n.outflow}
                 </text>
               </g>

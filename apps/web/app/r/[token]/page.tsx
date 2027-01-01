@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import { CheckCircle2, ExternalLink, Globe, ShieldCheck } from "lucide-react";
+import { CheckCircle2, ExternalLink, Globe, ShieldAlert, ShieldCheck } from "lucide-react";
+import { safeHref } from "@/lib/api";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
 
@@ -64,14 +65,20 @@ export default function SharedAuditReportPage() {
               AKA Innovations · Website Audit Report
             </div>
             <h1 className="text-2xl font-bold text-white">{data.business_name}</h1>
-            <a
-              href={data.target_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 text-sm text-slate-400 hover:text-emerald-400"
-            >
-              <Globe className="h-3.5 w-3.5" /> {data.target_url} <ExternalLink className="h-3 w-3" />
-            </a>
+            {safeHref(data.target_url) ? (
+              <a
+                href={safeHref(data.target_url)!}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-sm text-slate-400 hover:text-emerald-400"
+              >
+                <Globe className="h-3.5 w-3.5" aria-hidden="true" /> {data.target_url} <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </a>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-sm text-slate-400">
+                <Globe className="h-3.5 w-3.5" aria-hidden="true" /> {data.target_url}
+              </span>
+            )}
           </div>
           <div className="text-right">
             <div className="text-xs uppercase text-slate-400">Overall Score</div>
@@ -89,8 +96,9 @@ export default function SharedAuditReportPage() {
         <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
             <div className="text-xs text-slate-400">HTTPS / SSL</div>
-            <div className="text-sm font-semibold mt-1 inline-flex items-center gap-1 text-emerald-400">
-              <ShieldCheck className="h-4 w-4" /> {data.has_ssl ? "Enabled" : "Missing"}
+            <div className={`text-sm font-semibold mt-1 inline-flex items-center gap-1 ${data.has_ssl ? "text-emerald-400" : "text-rose-400"}`}>
+              {data.has_ssl ? <ShieldCheck className="h-4 w-4" aria-hidden="true" /> : <ShieldAlert className="h-4 w-4" aria-hidden="true" />}
+              {data.has_ssl ? "Enabled" : "Missing"}
             </div>
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">

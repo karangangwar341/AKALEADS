@@ -156,12 +156,15 @@ def run_deep_research(
             f"- {s.get('title', '')} ({s.get('url', '')}): {s.get('snippet', '')}"
             for s in web_signals[:5]
         ) or "No external web snippets found."
+        psi_note = str(psi.get("note", ""))[:120]
+        if "key=" in psi_note.lower() or "token=" in psi_note.lower():
+            psi_note = "unavailable"
         psi_text = (
             f"Performance={psi.get('performance_score')}, SEO={psi.get('seo_score')}, "
             f"Accessibility={psi.get('accessibility_score')}, LCP={psi.get('lcp_ms')}ms, "
             f"CLS={psi.get('cls')}, INP={psi.get('inp_ms')}ms"
             if psi.get("performance_score") is not None
-            else f"PageSpeed status: {psi.get('status', 'not_run')} ({psi.get('note', '')})"
+            else f"PageSpeed status: {psi.get('status', 'not_run')} ({psi_note})"
         )
         prompt = (
             "You are a senior B2B research analyst at AKA Innovations (a website, web app, portal, and automation agency in India "

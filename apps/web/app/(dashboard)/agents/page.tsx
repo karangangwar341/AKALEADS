@@ -47,9 +47,16 @@ export default function AgentsPage() {
   useEffect(() => {
     if (!livePolling) return;
     const id = window.setInterval(() => {
-      load(true);
+      if (!document.hidden) load(true);
     }, 5000);
-    return () => window.clearInterval(id);
+    const onVis = () => {
+      if (!document.hidden) load(true);
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, [livePolling, load]);
 
   const createDraft = async (e: React.FormEvent) => {

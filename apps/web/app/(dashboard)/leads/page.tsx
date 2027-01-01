@@ -157,6 +157,8 @@ function LeadsContent() {
       await refreshAll();
     } catch (err: any) {
       setMsg(err.message);
+    } finally {
+      e.target.value = "";
     }
   };
 
@@ -196,10 +198,10 @@ function LeadsContent() {
               <Download className="h-4 w-4" />
               Export CSV
             </button>
-            <label className="btn-secondary cursor-pointer">
-              <Upload className="h-4 w-4" />
+            <label className="btn-secondary cursor-pointer focus-within:ring-2 focus-within:ring-primary/40">
+              <Upload className="h-4 w-4" aria-hidden="true" />
               Import CSV
-              <input type="file" accept=".csv" className="hidden" onChange={handleImport} />
+              <input type="file" accept=".csv" className="sr-only" onChange={handleImport} />
             </label>
             <button onClick={() => setShowAdd(!showAdd)} className="btn-primary">
               <Plus className="h-4 w-4" />

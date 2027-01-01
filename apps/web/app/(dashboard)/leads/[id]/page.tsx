@@ -4,11 +4,12 @@ import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, CheckCircle2, ExternalLink, Globe, MessageCircle, Plus, Sparkles, Trash2 } from "lucide-react";
-import { apiFetch, formatLabel } from "@/lib/api";
+import { apiFetch, formatLabel, safeHref } from "@/lib/api";
 import { buildDefaultWhatsAppIntro, buildWhatsAppUrl } from "@/lib/whatsapp";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 import { CustomSelect } from "@/components/ui/custom-select";
 import { CustomDatePicker } from "@/components/ui/custom-date-picker";
+import { Banner, ErrorState } from "@/components/ui/feedback";
 
 const TABS = ["Overview", "Notes", "Contacts", "Research", "Website Audit", "Activities", "Sources"] as const;
 
@@ -21,6 +22,7 @@ export default function LeadDetailPage() {
   const [tab, setTab] = useState<(typeof TABS)[number]>("Overview");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
+  const [loadErr, setLoadErr] = useState("");
   const [auditMode, setAuditMode] = useState<"auto" | "browser">("auto");
   const [newNoteBody, setNewNoteBody] = useState("");
   const [tagInput, setTagInput] = useState("");
@@ -35,6 +37,7 @@ export default function LeadDetailPage() {
   });
 
   const load = async () => {
+    setLoadErr("");
     const [d, u, c] = await Promise.all([
       apiFetch(`/leads/${id}`),
       apiFetch<any[]>("/users/options").catch(() => []),
@@ -94,7 +97,7 @@ export default function LeadDetailPage() {
   };
 
   useEffect(() => {
-    load().catch((e) => setNote(e.message));
+    load().catch((e) => setLoadErr(e.message || "Failed to load prospect profile."));
   }, [id]);
 
   const addContact = async (e: React.FormEvent) => {
@@ -192,6 +195,16 @@ export default function LeadDetailPage() {
     }
   };
 
+  if (loadErr) {
+    return (
+      <div>
+        <Link href="/leads" className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800 mb-2">
+          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> Back to Prospects
+        </Link>
+        <ErrorState message={loadErr} onRetry={() => load().catch((e) => setLoadErr(e.message))} />
+      </div>
+    );
+  }
   if (!lead) return <div className="text-sm text-slate-500">Loading prospect profile...</div>;
 
   const breakdown = lead.score_breakdown || {};
@@ -248,7 +261,7 @@ export default function LeadDetailPage() {
         }
       />
 
-      {note && <div className="mb-4 rounded-md bg-brand-50 border border-teal-200 px-3 py-2 text-xs text-brand-800">{note}</div>}
+      <Banner message={note} onDismiss={() => setNote("")} className="mb-4" />
 
       <div className="flex gap-1 border-b border-slate-200 mb-4 overflow-x-auto">
         {TABS.map((t) => (
@@ -614,14 +627,21 @@ export default function LeadDetailPage() {
                   <div className="card p-4">
                     <h3 className="text-sm font-semibold text-slate-900 mb-2">Public Web Sources ({webSignals.length})</h3>
                     <div className="space-y-2">
-                      {webSignals.map((s: any, idx: number) => (
-                        <div key={idx} className="rounded bg-slate-50 border border-slate-200 p-2.5 text-xs">
-                          <a href={s.url} target="_blank" rel="noopener noreferrer" className="font-medium text-brand-700 hover:underline inline-flex items-center gap-1">
-                            {s.title || s.url} <ExternalLink className="h-3 w-3" />
-                          </a>
-                          {s.snippet && <p className="text-slate-600 mt-1">{s.snippet}</p>}
-                        </div>
-                      ))}
+                      {webSignals.map((s: any, idx: number) => {
+                        const href = safeHref(s.url);
+                        return (
+                          <div key={idx} className="rounded bg-slate-50 border border-slate-200 p-2.5 text-xs">
+                            {href ? (
+                              <a href={href} target="_blank" rel="noopener noreferrer" className="font-medium text-brand-700 hover:underline inline-flex items-center gap-1">
+                                {s.title || s.url} <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                              </a>
+                            ) : (
+                              <span className="font-medium text-slate-700">{s.title || s.url}</span>
+                            )}
+                            {s.snippet && <p className="text-slate-600 mt-1">{s.snippet}</p>}
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}

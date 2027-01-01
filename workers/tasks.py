@@ -110,17 +110,37 @@ def run_campaign_batch(
         if existing_run:
             skipped += 1
             continue
-        res = asyncio.run(
-            run_prospect_pipeline(
-                db,
-                lead_id=lead.id,
-                campaign_id=camp.id,
-                actor_name=f"Campaign Batch ({camp.name})",
-                skip_live_crawl=skip_live_crawl,
-            )
-        )
-        processed += 1
-        results.append(res)
+        try:
+            try:
+                asyncio.get_running_loop()
+                import concurrent.futures
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                    res = pool.submit(
+                        asyncio.run,
+                        run_prospect_pipeline(
+                            db,
+                            lead_id=lead.id,
+                            campaign_id=camp.id,
+                            actor_name=f"Campaign Batch ({camp.name})",
+                            skip_live_crawl=skip_live_crawl,
+                        ),
+                    ).result()
+            except RuntimeError:
+                res = asyncio.run(
+                    run_prospect_pipeline(
+                        db,
+                        lead_id=lead.id,
+                        campaign_id=camp.id,
+                        actor_name=f"Campaign Batch ({camp.name})",
+                        skip_live_crawl=skip_live_crawl,
+                    )
+                )
+            processed += 1
+            results.append(res)
+        except Exception as exc:
+            db.rollback()
+            skipped += 1
+            results.append({"lead_id": str(lead.id), "status": "error", "error_type": type(exc).__name__})
 
     return {
         "campaign_id": str(camp.id),
@@ -178,11 +198,11 @@ def discover_for_campaign(db, campaign_id: UUID, *, max_discovery: int = 6) -> d
     Run multi-provider LangGraph Discovery for a specific campaign, deduplicate,
     score, and attach both newly created and matching existing leads to CampaignLead.
     """
-    from sqlalchemy import select
+    from sqlalchemy import func, select
     from ai.graphs.discovery_graph import run_discovery_orchestrator
     from ai.services.scoring import calculate_opportunity_score
     from database.models import Campaign, CampaignLead, DiscoveryJob, Lead, LeadSource
-    from integrations.business_data.normalizer import extract_domain, normalize_business_name, normalize_phone, normalize_url
+    from integrations.business_data.normalizer import clean_brand_name, extract_domain, normalize_business_name, normalize_phone, normalize_url
 
     camp = db.get(Campaign, campaign_id)
     if not camp:
@@ -201,14 +221,18 @@ def discover_for_campaign(db, campaign_id: UUID, *, max_discovery: int = 6) -> d
     for rec in disc["records"]:
         url = normalize_url(rec.get("website_url") or "")
         domain = extract_domain(url)
-        norm = normalize_business_name(rec.get("business_name") or "")
+        cleaned_name = clean_brand_name(rec.get("business_name") or "", url, rec.get("city", city))
+        norm = normalize_business_name(cleaned_name)
         phone = normalize_phone(rec.get("phone") or "")
-        rec_city = rec.get("city", city)
-        dup = db.scalar(select(Lead).where(Lead.normalized_name == norm, Lead.city == rec_city))
+        rec_city = (rec.get("city") or city).strip()
+        dup = db.scalar(select(Lead).where(Lead.normalized_name == norm, func.lower(Lead.city) == rec_city.lower()))
         if not dup and domain:
-            dup = db.scalar(select(Lead).where(Lead.website_domain == domain))
-        if not dup and phone:
-            dup = db.scalar(select(Lead).where(Lead.phone == phone))
+            dup = db.scalar(select(Lead).where(func.lower(Lead.website_domain) == domain.lower()))
+        if not dup and len(phone) >= 10:
+            for cand in db.scalars(select(Lead).where(Lead.phone.is_not(None), Lead.phone != "")).all():
+                if normalize_phone(cand.phone) == phone:
+                    dup = cand
+                    break
         if dup:
             link = db.scalar(
                 select(CampaignLead.id).where(CampaignLead.campaign_id == camp.id, CampaignLead.lead_id == dup.id)
@@ -225,7 +249,7 @@ def discover_for_campaign(db, campaign_id: UUID, *, max_discovery: int = 6) -> d
             has_phone=bool(rec.get("phone")),
         )
         lead = Lead(
-            business_name=rec["business_name"],
+            business_name=cleaned_name,
             normalized_name=norm,
             business_type=rec.get("business_type", "business"),
             specialty=rec.get("specialty", spec),

@@ -257,49 +257,41 @@ export function CustomDatePicker({
       : null;
 
   return (
-    <div className={`relative ${className}`}>
+    <div className={`relative flex items-center ${className}`}>
       <button
         ref={triggerRef}
         id={id}
         type="button"
         disabled={disabled}
+        aria-haspopup="dialog"
+        aria-expanded={open}
         onClick={() => !disabled && setOpen((v) => !v)}
         style={{
           backgroundColor: "var(--card)",
           borderColor: open ? "var(--primary)" : "var(--border-light)",
           color: value ? "var(--ink)" : "var(--ink-light)",
         }}
-        className={`w-full inline-flex items-center justify-between gap-2 rounded-xl border text-left transition-all focus:outline-none focus:ring-2 focus:ring-emerald-500/30 disabled:opacity-50 ${
-          compact ? "px-2.5 py-1.5 text-xs" : "px-3 py-2 text-sm"
-        }`}
+        className={`w-full inline-flex items-center justify-between gap-2 rounded-xl border text-left transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-500/30 disabled:opacity-50 ${
+          compact ? "px-2.5 py-1.5 text-xs min-h-[36px]" : "px-3 py-2 text-sm min-h-[40px]"
+        } ${clearable && value ? "pr-8" : ""}`}
       >
         <span className="inline-flex items-center gap-2 truncate">
-          <CalendarIcon className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+          <CalendarIcon className="h-3.5 w-3.5 shrink-0 text-emerald-500" aria-hidden="true" />
           <span className="truncate font-medium tabular-nums">
             {value ? formatDisplayDate(value) : placeholder}
           </span>
         </span>
-        {clearable && value && (
-          <span
-            role="button"
-            tabIndex={0}
-            aria-label="Clear date"
-            onClick={(e) => {
-              e.stopPropagation();
-              onChange("");
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.stopPropagation();
-                onChange("");
-              }
-            }}
-            className="opacity-50 hover:opacity-100 hover:text-rose-400 p-0.5 rounded"
-          >
-            <X className="h-3 w-3" />
-          </span>
-        )}
       </button>
+      {clearable && value && (
+        <button
+          type="button"
+          aria-label="Clear date"
+          onClick={() => onChange("")}
+          className="absolute right-2 p-1 rounded opacity-60 hover:opacity-100 hover:text-rose-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+        >
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      )}
       {panel}
     </div>
   );

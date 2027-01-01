@@ -9,10 +9,12 @@ import { buildDefaultWhatsAppIntro, buildWhatsAppUrl } from "@/lib/whatsapp";
 import { EMAIL_TEMPLATE_PRESETS, applyTemplate } from "@/lib/templates";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 import { CustomSelect } from "@/components/ui/custom-select";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { Banner, ErrorState, type BannerMessage } from "@/components/ui/feedback";
 
 export default function ApprovalsPage() {
   const queryClient = useQueryClient();
-  const { data: items = [], isLoading: loading } = useQuery({
+  const { data: items = [], isLoading: loading, error: loadError, refetch } = useQuery({
     queryKey: ["approvals"],
     queryFn: () => apiFetch<any[]>("/approvals"),
   });
@@ -22,9 +24,10 @@ export default function ApprovalsPage() {
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [note, setNote] = useState("");
-  const [msg, setMsg] = useState("");
+  const [msg, setMsg] = useState<BannerMessage | null>(null);
   const [busyAction, setBusyAction] = useState<"" | "approve" | "reject" | "send" | "bulk">("");
   const [dispatchedIds, setDispatchedIds] = useState<string[]>([]);
+  const [confirmReject, setConfirmReject] = useState<null | "single" | "bulk">(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
 
   const load = useCallback(async () => {
@@ -59,12 +62,12 @@ export default function ApprovalsPage() {
     });
     setSubject(rendered.subject);
     setBody(rendered.body);
-    setMsg(`Applied template "${preset.label}". Review before approving.`);
+    setMsg({ tone: "info", text: `Applied template "${preset.label}". Review before approving.` });
   };
 
   const handleApprove = useCallback(async () => {
     if (!selected || selected.status !== "pending" || busyAction) return;
-    setMsg("");
+    setMsg(null);
     setBusyAction("approve");
     try {
       const res = await apiFetch<any>(`/approvals/${selected.id}/approve`, {
@@ -76,11 +79,11 @@ export default function ApprovalsPage() {
           expected_content_hash: selected.content_hash,
         }),
       });
-      setMsg(`Approved (immutable hash ${res.content_hash.slice(0, 12)}). Ready for safe dispatch.`);
+      setMsg({ tone: "success", text: `Approved (immutable hash ${res.content_hash.slice(0, 12)}). Ready for safe dispatch.` });
       await load();
       setSelected(res);
     } catch (e: any) {
-      setMsg(e.message);
+      setMsg({ tone: "error", text: e.message });
     } finally {
       setBusyAction("");
     }
@@ -88,17 +91,19 @@ export default function ApprovalsPage() {
 
   const handleReject = useCallback(async () => {
     if (!selected || selected.status !== "pending" || busyAction) return;
-    setMsg("");
+    setConfirmReject(null);
+    setMsg(null);
     setBusyAction("reject");
     try {
-      await apiFetch(`/approvals/${selected.id}/reject`, {
+      const res = await apiFetch<any>(`/approvals/${selected.id}/reject`, {
         method: "POST",
         body: JSON.stringify({ note: note || "Rejected in human review" }),
       });
-      setMsg("Message rejected and recorded in immutable approval log.");
+      setMsg({ tone: "success", text: "Message rejected and recorded in immutable approval log." });
+      setSelected(res);
       await load();
     } catch (e: any) {
-      setMsg(e.message);
+      setMsg({ tone: "error", text: e.message });
     } finally {
       setBusyAction("");
     }
@@ -106,7 +111,8 @@ export default function ApprovalsPage() {
 
   const handleBulk = async (action: "approve" | "reject") => {
     if (selectedIds.length === 0 || busyAction) return;
-    setMsg("");
+    setConfirmReject(null);
+    setMsg(null);
     setBusyAction("bulk");
     try {
       const res = await apiFetch<any>("/approvals/bulk-action", {
@@ -114,11 +120,11 @@ export default function ApprovalsPage() {
         body: JSON.stringify({ ids: selectedIds, action, note }),
       });
       const failNote = (res.failed || []).length ? `, ${res.failed.length} failed` : "";
-      setMsg(`Bulk ${action}: ${res.succeeded} succeeded${failNote}.`);
+      setMsg({ tone: (res.failed || []).length ? "info" : "success", text: `Bulk ${action}: ${res.succeeded} succeeded${failNote}.` });
       setSelectedIds([]);
       await load();
     } catch (e: any) {
-      setMsg(e.message);
+      setMsg({ tone: "error", text: e.message });
     } finally {
       setBusyAction("");
     }
@@ -130,17 +136,21 @@ export default function ApprovalsPage() {
     try {
       const res = await apiFetch<any>(`/messages/${selected.message_id}/send`, { method: "POST" });
       setDispatchedIds((prev) => [...prev, selected.message_id]);
-      setMsg(`Dispatched via safe adapter (${res.provider_message_id}).`);
+      setSelected((cur: any) => (cur ? { ...cur, message_status: "sent" } : cur));
+      setMsg({ tone: "success", text: `Dispatched via safe adapter (${res.provider_message_id}).` });
+      await load();
     } catch (e: any) {
-      setMsg(e.message);
+      setMsg({ tone: "error", text: e.message });
     } finally {
       setBusyAction("");
     }
   };
 
-  // Keyboard shortcuts: J/K navigate, A approve, R reject, E focus body editor
+  // Safe modified keyboard shortcuts (WCAG 2.1.4): Alt+J/K navigate, Alt+A approve, Alt+R reject, Alt+E edit
+  // Never intercepts Ctrl/Cmd browser shortcuts (e.g. Ctrl+R reload or Cmd+A select all).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || !e.altKey) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target as HTMLElement)?.isContentEditable) return;
       if (items.length === 0) return;
@@ -157,7 +167,7 @@ export default function ApprovalsPage() {
         handleApprove();
       } else if (k === "r" && selected?.status === "pending") {
         e.preventDefault();
-        handleReject();
+        setConfirmReject("single");
       } else if (k === "e" && selected?.status === "pending") {
         e.preventDefault();
         bodyRef.current?.focus();
@@ -165,7 +175,7 @@ export default function ApprovalsPage() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [items, selected, pick, handleApprove, handleReject]);
+  }, [items, selected, pick, handleApprove]);
 
   const pendingItems = items.filter((a) => a.status === "pending");
   const toggleCheck = (id: string) => {
@@ -184,19 +194,45 @@ export default function ApprovalsPage() {
           city: selected.city,
           auditScore: selected.audit_score,
           lcpMs: selected.lcp_ms,
+          isPlaceholder: Boolean(selected.is_placeholder),
           recommendedService: selected.recommended_service,
         })
       )
     : null;
 
+  const isDispatched =
+    selected?.message_id &&
+    (dispatchedIds.includes(selected.message_id) ||
+      selected.message_status === "sent" ||
+      selected.message_status === "delivered");
+
+  if (loadError) {
+    return (
+      <div>
+        <PageHeader title="Approval Center" description="Review outbound messages before dispatch." />
+        <ErrorState message={(loadError as Error).message || "Failed to load approval queue."} onRetry={() => refetch()} />
+      </div>
+    );
+  }
+
   return (
     <div>
       <PageHeader
         title="Approval Center"
-        description="100% of initial outreach requires human approval bound to an immutable SHA-256 content hash. Shortcuts: J/K navigate · A approve · R reject · E edit."
+        description="100% of initial outreach requires human approval bound to an immutable SHA-256 content hash. Shortcuts: Alt+J/K navigate · Alt+A approve · Alt+R reject · Alt+E edit."
       />
 
-      {msg && <div className="mb-4 rounded-md bg-brand-50 border border-teal-200 px-3 py-2 text-xs text-brand-800">{msg}</div>}
+      <Banner message={msg} onDismiss={() => setMsg(null)} className="mb-4" />
+
+      <ConfirmDialog
+        open={confirmReject !== null}
+        title={confirmReject === "bulk" ? `Reject ${selectedIds.length} outreach drafts?` : "Reject this outreach draft?"}
+        description="Rejections are permanently recorded in the immutable approval log and cannot be undone."
+        confirmLabel={confirmReject === "bulk" ? "Reject Selected" : "Reject Draft"}
+        destructive
+        onCancel={() => setConfirmReject(null)}
+        onConfirm={() => (confirmReject === "bulk" ? handleBulk("reject") : handleReject())}
+      />
 
       {selectedIds.length > 0 && (
         <div className="mb-4 card px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-brand-50/40 border-teal-200">
@@ -204,11 +240,11 @@ export default function ApprovalsPage() {
             {selectedIds.length} pending item(s) selected
           </span>
           <div className="flex gap-2">
-            <button onClick={() => handleBulk("approve")} disabled={!!busyAction} className="btn-primary text-xs py-1.5 px-3">
-              <Check className="h-3.5 w-3.5" /> Bulk Approve
+            <button onClick={() => handleBulk("approve")} disabled={!!busyAction} className="btn-primary text-xs py-1.5 px-3 min-h-[36px]">
+              <Check className="h-3.5 w-3.5" aria-hidden="true" /> Bulk Approve
             </button>
-            <button onClick={() => handleBulk("reject")} disabled={!!busyAction} className="btn-secondary text-xs py-1.5 px-3 text-rose-600 border-rose-200">
-              <X className="h-3.5 w-3.5" /> Bulk Reject
+            <button onClick={() => setConfirmReject("bulk")} disabled={!!busyAction} className="btn-secondary text-xs py-1.5 px-3 min-h-[36px] text-rose-700 border-rose-200">
+              <X className="h-3.5 w-3.5" aria-hidden="true" /> Bulk Reject
             </button>
           </div>
         </div>
@@ -220,13 +256,14 @@ export default function ApprovalsPage() {
             <label className="inline-flex items-center gap-2 cursor-pointer">
               <input
                 type="checkbox"
+                aria-label="Select all pending approvals"
                 checked={pendingItems.length > 0 && selectedIds.length === pendingItems.length}
                 onChange={toggleAllPending}
                 disabled={pendingItems.length === 0}
               />
               <span>Queue ({loading ? "…" : items.length})</span>
             </label>
-            <span className="text-[10px] font-normal lowercase">{pendingItems.length} pending</span>
+            <span className="text-[11px] font-normal lowercase">{pendingItems.length} pending</span>
           </div>
           {loading && (
             <div className="p-4 space-y-3 animate-pulse">
@@ -244,27 +281,30 @@ export default function ApprovalsPage() {
           {items.map((a) => (
             <div
               key={a.id}
-              onClick={() => pick(a)}
-              className={`w-full text-left px-4 py-3 flex items-start gap-2.5 cursor-pointer hover:bg-slate-50 transition-colors ${
+              className={`w-full px-4 py-3 flex items-start gap-2.5 hover:bg-slate-50 transition-colors ${
                 selected?.id === a.id ? "bg-brand-50/70" : ""
               }`}
             >
               {a.status === "pending" && (
                 <input
                   type="checkbox"
-                  className="mt-1 shrink-0"
+                  aria-label={`Select ${a.business_name}`}
+                  className="mt-1 shrink-0 h-4 w-4"
                   checked={selectedIds.includes(a.id)}
-                  onClick={(e) => e.stopPropagation()}
                   onChange={() => toggleCheck(a.id)}
                 />
               )}
-              <div className="flex-1 min-w-0">
+              <button
+                type="button"
+                onClick={() => pick(a)}
+                className="flex-1 min-w-0 text-left focus:outline-none focus:ring-2 focus:ring-primary/40 rounded"
+              >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-medium text-slate-900 truncate">{a.business_name}</span>
                   <StatusBadge value={a.status} />
                 </div>
                 <div className="text-xs text-slate-500 truncate mt-0.5">{a.recipient_email}</div>
-              </div>
+              </button>
             </div>
           ))}
         </div>
@@ -359,12 +399,12 @@ export default function ApprovalsPage() {
               )}
 
               <div>
-                <label className="label">Subject</label>
-                <input className="input" value={subject} disabled={selected.status !== "pending"} onChange={(e) => setSubject(e.target.value)} />
+                <label htmlFor="appr-subject" className="label">Subject</label>
+                <input id="appr-subject" className="input" value={subject} disabled={selected.status !== "pending"} onChange={(e) => setSubject(e.target.value)} />
               </div>
               <div>
-                <label className="label">Message Body</label>
-                <textarea ref={bodyRef} className="input min-h-[190px] font-sans" value={body} disabled={selected.status !== "pending"} onChange={(e) => setBody(e.target.value)} />
+                <label htmlFor="appr-body" className="label">Message Body</label>
+                <textarea id="appr-body" ref={bodyRef} className="input min-h-[190px] font-sans" value={body} disabled={selected.status !== "pending"} onChange={(e) => setBody(e.target.value)} />
               </div>
               <div className="text-[11px] font-mono text-slate-500 truncate">
                 SHA-256 Content Hash: {selected.content_hash}
@@ -372,26 +412,27 @@ export default function ApprovalsPage() {
 
               {selected.status === "pending" ? (
                 <div className="space-y-3 pt-2 border-t border-slate-100">
-                  <input className="input" placeholder="Optional reviewer note..." value={note} onChange={(e) => setNote(e.target.value)} />
-                  <div className="flex gap-2">
-                    <button onClick={handleApprove} disabled={!!busyAction} className="btn-primary">
-                      <Check className="h-4 w-4" /> {busyAction === "approve" ? "Approving…" : "Approve Version (A)"}
+                  <label htmlFor="appr-note" className="sr-only">Reviewer note</label>
+                  <input id="appr-note" className="input" placeholder="Optional reviewer note..." value={note} onChange={(e) => setNote(e.target.value)} />
+                  <div className="flex flex-wrap gap-2">
+                    <button onClick={handleApprove} disabled={!!busyAction} className="btn-primary min-h-[40px]">
+                      <Check className="h-4 w-4" aria-hidden="true" /> {busyAction === "approve" ? "Approving…" : "Approve Version (Alt+A)"}
                     </button>
-                    <button onClick={handleReject} disabled={!!busyAction} className="btn-secondary text-red-700 border-red-200 hover:bg-red-50">
-                      <X className="h-4 w-4" /> {busyAction === "reject" ? "Rejecting…" : "Reject (R)"}
+                    <button onClick={() => setConfirmReject("single")} disabled={!!busyAction} className="btn-secondary min-h-[40px] text-rose-700 border-rose-200 hover:bg-rose-50">
+                      <X className="h-4 w-4" aria-hidden="true" /> {busyAction === "reject" ? "Rejecting…" : "Reject (Alt+R)"}
                     </button>
                   </div>
                 </div>
               ) : (
                 selected.message_id && (
                   <div className="pt-2 border-t border-slate-100">
-                    {dispatchedIds.includes(selected.message_id) ? (
+                    {isDispatched ? (
                       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
-                        <Check className="h-4 w-4" /> Dispatched safely
+                        <Check className="h-4 w-4" aria-hidden="true" /> Dispatched safely
                       </span>
                     ) : (
-                      <button onClick={handleSend} disabled={!!busyAction} className="btn-primary">
-                        <Send className="h-4 w-4" /> {busyAction === "send" ? "Sending…" : "Dispatch Approved Message"}
+                      <button onClick={handleSend} disabled={!!busyAction} className="btn-primary min-h-[40px]">
+                        <Send className="h-4 w-4" aria-hidden="true" /> {busyAction === "send" ? "Sending…" : "Dispatch Approved Message"}
                       </button>
                     )}
                   </div>

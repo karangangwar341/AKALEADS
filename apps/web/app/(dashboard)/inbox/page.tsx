@@ -3,80 +3,108 @@
 import { useEffect, useState } from "react";
 import { apiFetch, formatLabel } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
+import { Banner, ErrorState, type BannerMessage } from "@/components/ui/feedback";
+
+const SHOW_SIMULATOR = process.env.NODE_ENV !== "production";
 
 export default function InboxPage() {
   const [conversations, setConversations] = useState<any[]>([]);
   const [active, setActive] = useState<any | null>(null);
   const [simBody, setSimBody] = useState("");
   const [replyBody, setReplyBody] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<BannerMessage | null>(null);
+  const [loadErr, setLoadErr] = useState("");
   const [qual, setQual] = useState<any | null>(null);
   const [qualBusy, setQualBusy] = useState(false);
 
   const loadList = async () => {
-    const list = await apiFetch<any[]>("/conversations");
-    setConversations(list);
-    if (list.length > 0 && !active) {
-      await openConv(list[0].id);
+    setLoadErr("");
+    try {
+      const list = await apiFetch<any[]>("/conversations");
+      setConversations(list);
+      if (list.length > 0 && !active) {
+        await openConv(list[0].id);
+      }
+    } catch (err: any) {
+      setLoadErr(err.message || "Failed to load conversations.");
     }
   };
 
   const openConv = async (id: string) => {
-    const detail = await apiFetch<any>(`/conversations/${id}`);
-    setActive(detail);
-    setQual(null);
-    if (detail?.suggested_reply && !replyBody) {
-      setReplyBody(detail.suggested_reply);
+    try {
+      const detail = await apiFetch<any>(`/conversations/${id}`);
+      setActive(detail);
+      setQual(null);
+      // Always reset draft to match the newly selected conversation so text never bleeds across threads
+      setReplyBody(detail?.suggested_reply || "");
+    } catch (err: any) {
+      setNotice({ tone: "error", text: err.message || "Failed to open conversation." });
     }
   };
 
   const handleQualify = async () => {
     if (!active) return;
     setQualBusy(true);
-    setNotice("");
+    setNotice(null);
     try {
       const res = await apiFetch<any>(`/conversations/${active.id}/qualify`, { method: "POST" });
       setQual(res);
-      setNotice(`Sales Qualifier scored ${res.qualification.qualification_score}/100 (${res.model}).`);
+      setNotice({ tone: "success", text: `Sales Qualifier scored ${res.qualification.qualification_score}/100 (${res.model}).` });
     } catch (err: any) {
-      setNotice(err.message);
+      setNotice({ tone: "error", text: err.message });
     } finally {
       setQualBusy(false);
     }
   };
 
-  useEffect(() => { loadList().catch(() => {}); }, []);
+  useEffect(() => { loadList(); }, []);
 
   const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!active || !replyBody.trim()) return;
-    setNotice("");
+    setNotice(null);
     try {
       const res = await apiFetch<any>(`/conversations/${active.id}/reply`, {
         method: "POST",
         body: JSON.stringify({ body: replyBody }),
       });
       setReplyBody("");
-      setNotice(`Reply dispatched via safe adapter (${res.provider_message_id}).`);
+      setNotice({ tone: "success", text: `Reply dispatched via safe adapter (${res.provider_message_id}).` });
       await openConv(active.id);
     } catch (err: any) {
-      setNotice(err.message);
+      setNotice({ tone: "error", text: err.message });
     }
   };
 
   const handleSimulateReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!active || !simBody.trim()) return;
-    setNotice("");
-    const res = await apiFetch<any>(`/conversations/${active.id}/simulate-reply`, {
-      method: "POST",
-      body: JSON.stringify({ body: simBody }),
-    });
-    setSimBody("");
-    setNotice(`Classified as "${res.classification.category}" (${Math.round(res.classification.confidence * 100)}%)${res.suppressed ? " — contact suppressed immediately." : ""}`);
-    await openConv(active.id);
-    await loadList();
+    setNotice(null);
+    try {
+      const res = await apiFetch<any>(`/conversations/${active.id}/simulate-reply`, {
+        method: "POST",
+        body: JSON.stringify({ body: simBody }),
+      });
+      setSimBody("");
+      setNotice({
+        tone: "info",
+        text: `Classified as "${res.classification.category}" (${Math.round(res.classification.confidence * 100)}%)${res.suppressed ? " — contact suppressed immediately." : ""}`,
+      });
+      await openConv(active.id);
+      await loadList();
+    } catch (err: any) {
+      setNotice({ tone: "error", text: err.message || "Failed to simulate reply." });
+    }
   };
+
+  if (loadErr) {
+    return (
+      <div>
+        <PageHeader title="Communication Hub" description="Three-column inbox with deterministic opt-out enforcement." />
+        <ErrorState message={loadErr} onRetry={loadList} />
+      </div>
+    );
+  }
 
   return (
     <div>
@@ -85,7 +113,7 @@ export default function InboxPage() {
         description="Three-column inbox with deterministic opt-out enforcement and AI reply classification."
       />
 
-      {notice && <div className="mb-4 rounded-md bg-brand-50 border border-teal-200 px-3 py-2 text-xs text-brand-800">{notice}</div>}
+      <Banner message={notice} onDismiss={() => setNotice(null)} className="mb-4" />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Column 1: Conversations */}
@@ -137,35 +165,39 @@ export default function InboxPage() {
                 ))}
               </div>
               <form onSubmit={handleSendReply} className="pt-3 border-t border-slate-100 space-y-2">
-                <label className="label">Send human-reviewed reply</label>
+                <label htmlFor="inbox-reply" className="label">Send human-reviewed reply</label>
                 <textarea
+                  id="inbox-reply"
                   className="input min-h-[80px]"
                   placeholder={active.suppressed ? "Contact is suppressed — replies blocked." : "Write or edit your reply..."}
                   value={replyBody}
                   disabled={active.suppressed}
                   onChange={(e) => setReplyBody(e.target.value)}
                 />
-                <button type="submit" disabled={active.suppressed || !replyBody.trim()} className="btn-primary text-xs">
+                <button type="submit" disabled={active.suppressed || !replyBody.trim()} className="btn-primary text-xs min-h-[38px]">
                   Send Reply
                 </button>
               </form>
-              <form onSubmit={handleSimulateReply} className="pt-3 border-t border-slate-100 space-y-2">
-                <label className="label">Simulate inbound reply (tests Reply Intelligence & opt-out policy)</label>
-                <textarea
-                  className="input min-h-[70px]"
-                  placeholder="Try: 'How much does a clinic website cost?' or 'Please unsubscribe me'"
-                  value={simBody}
-                  onChange={(e) => setSimBody(e.target.value)}
-                />
-                <button type="submit" className="btn-primary text-xs">Ingest & Classify Reply</button>
-              </form>
+              {SHOW_SIMULATOR && (
+                <form onSubmit={handleSimulateReply} className="pt-3 border-t border-slate-100 space-y-2">
+                  <label htmlFor="inbox-sim" className="label">Simulate inbound reply (dev only)</label>
+                  <textarea
+                    id="inbox-sim"
+                    className="input min-h-[70px]"
+                    placeholder="Try: 'How much does a website cost?' or 'Please unsubscribe me'"
+                    value={simBody}
+                    onChange={(e) => setSimBody(e.target.value)}
+                  />
+                  <button type="submit" className="btn-secondary text-xs min-h-[38px]">Ingest & Classify Reply</button>
+                </form>
+              )}
             </>
           )}
         </div>
 
         {/* Column 3: Prospect Context */}
         <div className="card lg:col-span-3 p-4 space-y-3 h-fit">
-          <h3 className="text-xs font-semibold uppercase text-slate-500">Prospect & Classification</h3>
+          <h2 className="text-xs font-semibold uppercase text-slate-500">Prospect & Classification</h2>
           {active ? (
             <>
               <div className="text-sm space-y-1.5">

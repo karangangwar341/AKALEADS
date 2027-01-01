@@ -18,7 +18,7 @@ from core.exceptions import AppError, NotFoundError, UnauthorizedError
 from core.responses import success_response
 from database.models import Activity, AnalyticsEvent, AuditFinding, AuditLog, Lead, ProviderUsage, SuppressionEntry, User, WebsiteAudit
 from database.session import get_db
-from dependencies import get_current_user
+from dependencies import get_current_user, require_roles
 from integrations.crawling.auditor import run_website_audit
 from integrations.crawling.report import render_audit_html_report
 from integrations.email.policy import is_recipient_suppressed
@@ -33,19 +33,22 @@ class RunAuditRequest(BaseModel):
     force_browser: bool = False
 
 
-def _sign_audit_share_token(audit_id: UUID, ttl_days: int = 30) -> tuple[str, datetime]:
+def _audit_share_key() -> bytes:
     settings = get_settings()
+    return hmac.new(settings.secret_key.encode("utf-8"), b"audit-share-v1", hashlib.sha256).digest()
+
+
+def _sign_audit_share_token(audit_id: UUID, ttl_days: int = 30) -> tuple[str, datetime]:
     exp = datetime.now(timezone.utc) + timedelta(days=ttl_days)
     exp_ts = int(exp.timestamp())
     msg = f"{audit_id}.{exp_ts}".encode("utf-8")
-    sig = hmac.new(settings.secret_key.encode("utf-8"), msg, hashlib.sha256).hexdigest()[:24]
+    sig = hmac.new(_audit_share_key(), msg, hashlib.sha256).hexdigest()[:32]
     raw = f"{audit_id}.{exp_ts}.{sig}".encode("utf-8")
     token = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
     return token, exp
 
 
 def _verify_audit_share_token(token: str) -> UUID:
-    settings = get_settings()
     try:
         padded = token + "=" * (-len(token) % 4)
         decoded = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
@@ -57,7 +60,7 @@ def _verify_audit_share_token(token: str) -> UUID:
         if datetime.now(timezone.utc).timestamp() > exp_ts:
             raise UnauthorizedError("Share link has expired")
         msg = f"{audit_id_str}.{exp_str}".encode("utf-8")
-        expected = hmac.new(settings.secret_key.encode("utf-8"), msg, hashlib.sha256).hexdigest()[:24]
+        expected = hmac.new(_audit_share_key(), msg, hashlib.sha256).hexdigest()[:32]
         if not hmac.compare_digest(expected, sig):
             raise UnauthorizedError("Invalid share link signature")
         return UUID(audit_id_str)
@@ -65,6 +68,18 @@ def _verify_audit_share_token(token: str) -> UUID:
         raise
     except Exception as exc:
         raise UnauthorizedError("Invalid share link token") from exc
+
+
+_PUBLIC_PSI_ALLOWLIST = (
+    "performance_score",
+    "seo_score",
+    "accessibility_score",
+    "lcp_ms",
+    "cls",
+    "inp_ms",
+    "strategy",
+    "status",
+)
 
 
 def _audit_view_count(db: Session, audit_id: UUID) -> int:
@@ -146,7 +161,7 @@ def create_audit_share_link(
     audit_id: UUID,
     ttl_days: int = 30,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_roles("admin", "owner", "sales", "reviewer")),
 ):
     audit = db.get(WebsiteAudit, audit_id)
     if not audit:
@@ -190,12 +205,12 @@ def get_public_shared_audit(token: str, db: Session = Depends(get_db)):
         )
         .limit(1)
     ).first()
-    db.add(AnalyticsEvent(
-        type="audit_report_viewed",
-        path=f"/r/{audit.id}",
-        metadata_json={"audit_id": str(audit.id), "lead_id": str(audit.lead_id)},
-    ))
     if not recent_act:
+        db.add(AnalyticsEvent(
+            type="audit_report_viewed",
+            path=f"/r/{audit.id}",
+            metadata_json={"audit_id": str(audit.id), "lead_id": str(audit.lead_id)},
+        ))
         db.add(Activity(
             lead_id=audit.lead_id,
             activity_type="audit_viewed",
@@ -205,6 +220,8 @@ def get_public_shared_audit(token: str, db: Session = Depends(get_db)):
     db.commit()
 
     meta = audit.page_metadata or {}
+    raw_psi = meta.get("pagespeed") or {}
+    safe_psi = {k: raw_psi[k] for k in _PUBLIC_PSI_ALLOWLIST if k in raw_psi}
     return success_response({
         "business_name": lead.business_name if lead else "Business",
         "city": lead.city if lead else "",
@@ -217,7 +234,7 @@ def get_public_shared_audit(token: str, db: Session = Depends(get_db)):
         "pages_crawled": audit.pages_crawled,
         "recommended_service": audit.recommended_service,
         "summary": audit.summary,
-        "pagespeed": meta.get("pagespeed") or {},
+        "pagespeed": safe_psi,
         "is_placeholder": bool(meta.get("is_placeholder")),
         "completed_at": audit.completed_at.isoformat() if audit.completed_at else None,
         "findings": [
@@ -241,7 +258,7 @@ def get_audit_html_report(audit_id: UUID, db: Session = Depends(get_db), _: User
         raise NotFoundError("WebsiteAudit", str(audit_id))
     lead = db.get(Lead, audit.lead_id)
     data = _serialize_audit(audit, include_findings=True)
-    data["business_name"] = lead.business_name if lead else "Healthcare Clinic"
+    data["business_name"] = lead.business_name if lead else "Business"
     return HTMLResponse(content=render_audit_html_report(data))
 
 
@@ -254,7 +271,7 @@ def list_lead_audits(lead_id: UUID, db: Session = Depends(get_db), _: User = Dep
 
 
 @router.post("/leads/{lead_id}/audits", status_code=201)
-async def create_lead_audit(lead_id: UUID, payload: RunAuditRequest | None = None, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+async def create_lead_audit(lead_id: UUID, payload: RunAuditRequest | None = None, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "owner", "sales", "operator"))):
     lead = db.get(Lead, lead_id)
     if not lead:
         raise NotFoundError("Lead", str(lead_id))

@@ -174,14 +174,13 @@ def receive_public_inquiry(
             )
         )
     else:
-        lead.inquiry_message = payload.message.strip()
+        if not lead.inquiry_message:
+            lead.inquiry_message = payload.message.strip()
         lead.last_activity_at = datetime.now(timezone.utc)
         if not lead.budget and payload.budget:
             lead.budget = payload.budget.strip()
         if not lead.project_type and (payload.projectType or service):
             lead.project_type = (payload.projectType or service).strip()
-        if lead.direction != "inbound":
-            lead.direction = "inbound"
         # Security fail-safe: never silently un-suppress an opted-out contact via public form
         if lead.status == LeadStatus.SUPPRESSED.value:
             lead.status = LeadStatus.SUPPRESSED.value
@@ -248,6 +247,18 @@ def receive_public_track_event(
         if dup:
             return Response(status_code=204)
 
+    import json
+
+    raw_meta = payload.metadata or {}
+    if isinstance(raw_meta, dict):
+        try:
+            encoded = json.dumps(raw_meta)
+            safe_meta = raw_meta if len(encoded) <= 2048 else {"truncated": True}
+        except Exception:
+            safe_meta = {}
+    else:
+        safe_meta = {}
+
     db.add(
         AnalyticsEvent(
             type=payload.type,
@@ -257,7 +268,7 @@ def receive_public_track_event(
             utm_source=_clip(payload.utmSource, 200),
             utm_medium=_clip(payload.utmMedium, 200),
             utm_campaign=_clip(payload.utmCampaign, 200),
-            metadata_json=payload.metadata or {},
+            metadata_json=safe_meta,
         )
     )
     db.commit()

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -73,8 +73,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [slowBoot, setSlowBoot] = useState(false);
   const [apiBusy, setApiBusy] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">("light");
+  const profileRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMobileOpen(false);
+        setProfileOpen(false);
+      }
+    };
+    const onDown = (e: MouseEvent) => {
+      if (profileRef.current && !profileRef.current.contains(e.target as Node)) {
+        setProfileOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onDown);
+    };
+  }, []);
 
   useEffect(() => {
     return subscribeApiLoading((count) => setApiBusy(count > 0));
@@ -101,7 +123,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       .finally(() => {
         window.clearTimeout(slowTimer);
       });
-    const savedTheme = localStorage.getItem("theme");
+    const savedTheme = localStorage.getItem("aka_ge_theme") || localStorage.getItem("theme");
     const systemPrefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
     if (savedTheme === "dark" || (!savedTheme && systemPrefersDark)) {
       setTheme("dark");
@@ -120,11 +142,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (theme === "light") {
       setTheme("dark");
       document.documentElement.classList.add("dark-theme");
-      localStorage.setItem("theme", "dark");
+      localStorage.setItem("aka_ge_theme", "dark");
     } else {
       setTheme("light");
       document.documentElement.classList.remove("dark-theme");
-      localStorage.setItem("theme", "light");
+      localStorage.setItem("aka_ge_theme", "light");
     }
   };
 
@@ -214,7 +236,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {NAV_GROUPS.map((group, gIdx) => (
             <div key={group.label} className={gIdx > 0 ? "mt-4" : ""}>
               {showLabels && (
-                <p className="px-4 text-[9px] uppercase tracking-[0.25em] font-bold text-white/25 mb-2">
+                <p className="px-4 text-[11px] uppercase tracking-[0.18em] font-bold text-white/60 mb-2">
                   {group.label}
                 </p>
               )}
@@ -291,11 +313,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <button
             type="button"
             onClick={handleLogout}
-            className={`flex items-center justify-center gap-2.5 text-white/40 hover:text-rose-400 text-xs font-bold tracking-widest uppercase w-full rounded-xl transition hover:bg-rose-500/10 ${
+            className={`flex items-center justify-center gap-2.5 text-white/75 hover:text-rose-300 text-xs font-bold tracking-widest uppercase w-full rounded-xl transition hover:bg-rose-500/10 min-h-[40px] ${
               showLabels ? "py-2.5" : "py-3"
             }`}
           >
-            <LogOut size={16} />
+            <LogOut size={16} aria-hidden="true" />
             {showLabels && <span>Logout</span>}
           </button>
         </div>
@@ -305,6 +327,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen h-screen flex bg-dashboard-mesh relative overflow-hidden">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[200] focus:rounded-xl focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-bold focus:text-white focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
       {/* Global in-flight API progress bar */}
       {apiBusy && (
         <div
@@ -342,7 +370,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Mobile Drawer */}
       {mobileOpen && (
-        <div className="lg:hidden fixed inset-0 z-50 flex">
+        <div
+          className="lg:hidden fixed inset-0 z-50 flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigation menu"
+        >
           <div
             className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
             onClick={() => setMobileOpen(false)}
@@ -382,35 +415,43 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
             <Link
               href="/approvals"
-              className="relative p-2.5 rounded-xl text-muted hover:bg-primary/10 hover:text-primary transition-all duration-300 group"
+              className="relative p-2.5 min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-muted hover:bg-primary/10 hover:text-primary transition-colors group"
               title="Approval Center"
+              aria-label="Approval Center"
             >
-              <Bell size={19} className="group-hover:rotate-12 transition-transform" />
+              <Bell size={19} aria-hidden="true" />
             </Link>
 
             <button
               type="button"
               onClick={toggleTheme}
-              className="p-2.5 rounded-xl text-muted hover:bg-primary/10 hover:text-primary transition-all duration-300 group"
+              className="p-2.5 min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-muted hover:bg-primary/10 hover:text-primary transition-colors group"
               title={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+              aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
             >
               {theme === "light" ? (
-                <Moon size={19} className="group-hover:rotate-12 transition-transform" />
+                <Moon size={19} aria-hidden="true" />
               ) : (
-                <Sun size={19} className="group-hover:rotate-45 transition-transform" />
+                <Sun size={19} aria-hidden="true" />
               )}
             </button>
 
             <div className="h-6 w-px bg-border mx-1" />
 
-            {/* User Profile Pill matching Schoolconnectfrontend */}
-            <div className="relative group">
-              <div className="flex items-center gap-3 cursor-pointer p-1.5 pr-3.5 rounded-2xl bg-primary/5 group-hover:bg-primary/10 border border-primary/10 group-hover:border-primary/20 transition-all duration-300 backdrop-blur-sm">
+            {/* Accessible User Profile Dropdown */}
+            <div className="relative" ref={profileRef}>
+              <button
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={profileOpen}
+                onClick={() => setProfileOpen((v) => !v)}
+                className="flex items-center gap-3 cursor-pointer p-1.5 pr-3 rounded-2xl bg-primary/5 hover:bg-primary/10 border border-primary/10 hover:border-primary/20 transition-colors focus:outline-none focus:ring-2 focus:ring-primary/40"
+              >
                 <div className="relative">
-                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-primary to-primary-hover flex items-center justify-center font-bold text-white shadow-lg shadow-primary/25 transition-transform group-hover:scale-105 text-sm">
-                    {user?.full_name ? user.full_name.charAt(0).toUpperCase() : <User size={16} />}
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-primary to-primary-hover flex items-center justify-center font-bold text-white shadow-md text-sm">
+                    {user?.full_name ? user.full_name.charAt(0).toUpperCase() : <User size={16} aria-hidden="true" />}
                   </div>
-                  <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-emerald-500 border-2 border-background rounded-full z-10" />
+                  <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-emerald-500 border-2 border-background rounded-full z-10" aria-hidden="true" />
                 </div>
 
                 <div className="text-left hidden sm:flex flex-col justify-center min-w-[4.5rem]">
@@ -418,7 +459,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     {user?.full_name || "Operator"}
                   </p>
                   <div className="flex items-center">
-                    <span className="text-[9px] font-bold uppercase tracking-wider text-primary px-1.5 py-0.5 rounded-md bg-primary/10 border border-primary/20">
+                    <span className="text-[11px] font-bold uppercase tracking-wide text-primary px-1.5 py-0.5 rounded-md bg-primary/10 border border-primary/20">
                       {user?.role || "owner"}
                     </span>
                   </div>
@@ -426,33 +467,42 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
                 <ChevronDown
                   size={15}
-                  className="text-muted group-hover:text-foreground transition-transform group-hover:translate-y-0.5 duration-300"
+                  aria-hidden="true"
+                  className={`text-muted transition-transform ${profileOpen ? "rotate-180" : ""}`}
                 />
-              </div>
+              </button>
 
-              <div className="absolute top-full right-0 mt-2 w-48 py-2 bg-card border border-border rounded-2xl shadow-modal opacity-0 invisible group-hover:opacity-100 group-hover:visible translate-y-2 group-hover:translate-y-0 transition-all duration-300 z-50">
-                <Link
-                  href="/settings"
-                  className="w-full flex items-center gap-3 px-4 py-2 text-sm font-medium text-foreground hover:bg-primary/5 hover:text-primary transition-colors"
+              {profileOpen && (
+                <div
+                  role="menu"
+                  className="absolute top-full right-0 mt-2 w-48 py-2 bg-card border border-border rounded-2xl shadow-modal z-50"
                 >
-                  <Plug size={15} className="text-muted" />
-                  <span>Integrations</span>
-                </Link>
-                <button
-                  type="button"
-                  className="w-full flex items-center gap-3 px-4 py-2 text-sm font-medium text-rose-500 hover:bg-rose-500/10 transition-colors"
-                  onClick={handleLogout}
-                >
-                  <LogOut size={15} />
-                  <span>Sign out</span>
-                </button>
-              </div>
+                  <Link
+                    role="menuitem"
+                    href="/settings"
+                    onClick={() => setProfileOpen(false)}
+                    className="w-full flex items-center gap-3 px-4 py-2.5 text-sm font-medium text-foreground hover:bg-primary/5 hover:text-primary transition-colors"
+                  >
+                    <Plug size={15} className="text-muted" aria-hidden="true" />
+                    <span>Integrations</span>
+                  </Link>
+                  <button
+                    role="menuitem"
+                    type="button"
+                    className="w-full flex items-center gap-3 px-4 py-2.5 text-sm font-medium text-rose-600 hover:bg-rose-500/10 transition-colors"
+                    onClick={handleLogout}
+                  >
+                    <LogOut size={15} aria-hidden="true" />
+                    <span>Sign out</span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
-          <div className="max-w-[1440px] w-full mx-auto animate-fade-up">{children}</div>
+        <main id="main-content" className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
+          <div className="max-w-[1440px] w-full mx-auto">{children}</div>
         </main>
       </div>
     </div>

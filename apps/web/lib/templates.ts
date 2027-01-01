@@ -14,7 +14,7 @@ export const EMAIL_TEMPLATE_PRESETS: EmailTemplatePreset[] = [
     subject: "A quick website note for {{business_name}}",
     body:
       "Hello Team {{business_name}},\n\n" +
-      "We reviewed {{business_name}}'s public website in {{city}} (current score: {{audit_score}}/100{{lcp_note}}) and spotted a few practical improvements that could help more visitors understand your offerings and enquire easily.\n\n" +
+      "We reviewed {{business_name}}'s public website in {{city}}{{score_note}}{{lcp_note}} and spotted a few practical improvements that could help more visitors understand your offerings and enquire easily.\n\n" +
       "At AKA Innovations, we specialize in {{recommended_service}} tailored for growing teams.\n\n" +
       "Happy to send over a concise 1-page summary if helpful — just reply to this email.\n\n" +
       "Best regards,\nAKA Innovations\nIf you prefer not to receive future emails from us, simply reply 'unsubscribe'.",
@@ -78,10 +78,13 @@ export function applyTemplate(
     vars.lcp_ms != null && vars.lcp_ms > 2500
       ? `, mobile LCP ${(vars.lcp_ms / 1000).toFixed(1)}s`
       : "";
+  const scoreNote =
+    vars.audit_score != null ? ` (current score: ${vars.audit_score}/100)` : "";
   const map: Record<string, string> = {
     business_name: vars.business_name || "your team",
     city: vars.city || "your city",
-    audit_score: vars.audit_score != null ? String(vars.audit_score) : "N/A",
+    audit_score: vars.audit_score != null ? String(vars.audit_score) : "Not audited yet",
+    score_note: scoreNote,
     lcp_note: lcpNote,
     recommended_service: (vars.recommended_service || "website & software development").toLowerCase(),
   };

@@ -173,8 +173,8 @@ export default function LoginPage() {
               </div>
 
               {error && (
-                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center gap-2">
-                  <Shield className="w-4 h-4 shrink-0" />
+                <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center gap-2">
+                  <Shield className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>{error}</span>
                 </div>
               )}
@@ -210,7 +210,7 @@ export default function LoginPage() {
       <footer className="relative z-10 px-4 sm:px-6 py-5 border-t border-border bg-background/80 backdrop-blur-md">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs font-medium text-muted">
           <div className="flex flex-col sm:flex-row items-center gap-2 sm:gap-5">
-            <span>© 2027 AKA Innovations</span>
+            <span>© {new Date().getFullYear()} AKA Innovations</span>
             <div className="flex items-center gap-1.5 sm:border-l sm:pl-5 border-border">
               <Shield className="w-3.5 h-3.5 text-primary" />
               <span>Human-Approved Outreach Gate Enabled</span>

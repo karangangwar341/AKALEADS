@@ -68,8 +68,12 @@ def update_workspace_settings(
     user: User = Depends(require_roles("admin", "owner")),
 ):
     row = db.scalar(select(ProviderAccount).where(ProviderAccount.provider_name == "workspace_config"))
+    booking_url = payload.booking_url.strip()[:300]
+    if booking_url and not booking_url.lower().startswith(("http://", "https://")):
+        from core.exceptions import AppError
+        raise AppError("INVALID_URL", "Booking URL must start with http:// or https://", 400)
     cfg = {
-        "booking_url": payload.booking_url.strip()[:300],
+        "booking_url": booking_url,
         "sender_name": payload.sender_name.strip()[:120] or "AKA Innovations",
         "email_signature": payload.email_signature.strip()[:800],
         "default_daily_limit": payload.default_daily_limit,
@@ -121,10 +125,10 @@ def trigger_autonomous_cycle_endpoint(user: User = Depends(require_roles("admin"
             "status_code": r.status_code,
             "workflow_url": workflow_url,
         })
-    except Exception as exc:
+    except Exception:
         return success_response({
             "dispatched": False,
-            "reason": str(exc),
+            "reason": "Unable to dispatch GitHub Actions workflow right now.",
             "workflow_url": workflow_url,
         })
 
@@ -593,7 +597,7 @@ def get_agent_graph_info(db: Session = Depends(get_db), _: User = Depends(get_cu
 def market_research(
     payload: MarketResearchRequest,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_roles("admin", "owner", "sales", "operator")),
 ):
     """Agent 1 — Market Researcher & Natural-Language ICP Architect (LangGraph StateGraph)."""
     settings = get_settings()
@@ -688,7 +692,15 @@ def list_integrations(
 
 
 @router.get("/integrations/{provider_name}/health")
-def integration_health(provider_name: str, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+def integration_health(provider_name: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    live_items = list_integrations(show_all=True, db=db, _=user)["data"]
+    match = next((p for p in live_items if p["provider_name"] == provider_name), None)
+    if match:
+        return success_response({
+            "provider_name": provider_name,
+            "status": match["status"],
+            "healthy": match["status"] in {"available", "configured"},
+        })
     acc = db.scalar(select(ProviderAccount).where(ProviderAccount.provider_name == provider_name))
     return success_response({
         "provider_name": provider_name,
@@ -698,7 +710,7 @@ def integration_health(provider_name: str, db: Session = Depends(get_db), _: Use
 
 
 @router.get("/system/monitor")
-def system_monitor(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+def system_monitor(db: Session = Depends(get_db), _: User = Depends(require_roles("admin", "owner", "operator"))):
     settings = get_settings()
     events = db.scalars(select(SystemEvent).order_by(SystemEvent.created_at.desc()).limit(25)).all()
     audits = db.scalars(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(25)).all()

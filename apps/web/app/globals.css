@@ -1,39 +1,36 @@
-@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap');
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 @layer base {
   :root {
-    --primary: #10b981;
-    --primary-hover: #059669;
-    --accent: #34d399;
+    --primary: #047857;
+    --primary-hover: #065f46;
+    --accent: #10b981;
     --ink: #0f172a;
     --ink-light: #475569;
     --surface: #f8fafc;
     --card: #ffffff;
-    --glass: rgba(255, 255, 255, 0.75);
-    --glass-border: rgba(0, 0, 0, 0.06);
-    --border-light: #e6edf4;
+    --glass: rgba(255, 255, 255, 0.85);
+    --glass-border: rgba(15, 23, 42, 0.08);
+    --border-light: #e2e8f0;
   }
 
   .dark-theme {
-    --primary: #10b981;
-    --primary-hover: #059669;
+    --primary: #047857;
+    --primary-hover: #065f46;
     --accent: #34d399;
     --ink: #f8fafc;
     --ink-light: #cbd5e1;
     --surface: #0f172a;
     --card: #131e31;
-    --glass: rgba(19, 30, 49, 0.75);
-    --glass-border: rgba(255, 255, 255, 0.08);
+    --glass: rgba(19, 30, 49, 0.85);
+    --glass-border: rgba(255, 255, 255, 0.1);
     --border-light: #25344c;
   }
 
   * {
     box-sizing: border-box;
-    transition: background-color 0.2s ease, border-color 0.2s ease;
   }
 
   html,
@@ -42,8 +39,19 @@
     background: var(--surface);
     color: var(--ink);
     -webkit-font-smoothing: antialiased;
-    overflow-x: hidden;
+    overflow-x: clip;
     letter-spacing: -0.01em;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
   }
 
   h1,
@@ -56,22 +64,24 @@
   }
 }
 
-/* Dark theme compatibility overrides matching Schoolconnectfrontend */
-.dark-theme .bg-white {
+/* Dark theme surface & opacity compatibility overrides */
+.dark-theme .bg-white,
+.dark-theme [class*="bg-white/"] {
   background-color: var(--card) !important;
 }
 
 .dark-theme .bg-slate-50,
-.dark-theme .bg-slate-50\/50,
-.dark-theme .bg-slate-50\/80 {
-  background-color: rgba(255, 255, 255, 0.03) !important;
+.dark-theme [class*="bg-slate-50/"] {
+  background-color: rgba(255, 255, 255, 0.04) !important;
 }
 
-.dark-theme .bg-slate-100 {
+.dark-theme .bg-slate-100,
+.dark-theme [class*="bg-slate-100/"] {
   background-color: #1e293b !important;
 }
 
-.dark-theme .bg-slate-200 {
+.dark-theme .bg-slate-200,
+.dark-theme [class*="bg-slate-200/"] {
   background-color: #334155 !important;
 }
 
@@ -81,10 +91,13 @@
 }
 
 .dark-theme [class*="text-slate-700"],
-.dark-theme [class*="text-slate-600"],
+.dark-theme [class*="text-slate-600"] {
+  color: #e2e8f0 !important;
+}
+
 .dark-theme [class*="text-slate-500"],
 .dark-theme [class*="text-slate-400"] {
-  color: var(--ink-light) !important;
+  color: #94a3b8 !important;
 }
 
 .dark-theme .border-slate-100,
@@ -122,23 +135,29 @@
 }
 
 .dark-theme .bg-emerald-50,
-.dark-theme .bg-brand-50 {
+.dark-theme [class*="bg-emerald-50/"],
+.dark-theme .bg-brand-50,
+.dark-theme [class*="bg-brand-50/"] {
   background-color: rgba(16, 185, 129, 0.14) !important;
 }
 
 .dark-theme .border-teal-200,
 .dark-theme .border-teal-100,
-.dark-theme .border-emerald-200 {
+.dark-theme .border-emerald-200,
+.dark-theme .border-brand-200,
+.dark-theme .border-brand-100 {
   border-color: rgba(16, 185, 129, 0.3) !important;
 }
 
 .dark-theme .text-emerald-700,
 .dark-theme .text-brand-800,
-.dark-theme .text-brand-700 {
+.dark-theme .text-brand-700,
+.dark-theme .text-primary {
   color: #34d399 !important;
 }
 
-.dark-theme .bg-teal-50 {
+.dark-theme .bg-teal-50,
+.dark-theme [class*="bg-teal-50/"] {
   background-color: rgba(20, 184, 166, 0.14) !important;
 }
 
@@ -146,7 +165,8 @@
   color: #5eead4 !important;
 }
 
-.dark-theme .bg-blue-50 {
+.dark-theme .bg-blue-50,
+.dark-theme [class*="bg-blue-50/"] {
   background-color: rgba(59, 130, 246, 0.15) !important;
 }
 
@@ -158,7 +178,8 @@
   color: #93c5fd !important;
 }
 
-.dark-theme .bg-amber-50 {
+.dark-theme .bg-amber-50,
+.dark-theme [class*="bg-amber-50/"] {
   background-color: rgba(245, 158, 11, 0.15) !important;
 }
 
@@ -171,7 +192,9 @@
 }
 
 .dark-theme .bg-red-50,
-.dark-theme .bg-rose-50 {
+.dark-theme [class*="bg-red-50/"],
+.dark-theme .bg-rose-50,
+.dark-theme [class*="bg-rose-50/"] {
   background-color: rgba(244, 63, 94, 0.15) !important;
 }
 
@@ -230,7 +253,7 @@
     box-shadow: 0 20px 50px -12px rgba(16, 185, 129, 0.08), 0 1px 3px rgba(16, 185, 129, 0.02);
   }
 
-  /* Upgrade legacy .card globally to match Schoolconnectfrontend erp-card */
+  /* Unified card styling */
   .card {
     background: var(--card);
     border: 1px solid var(--border-light);
@@ -297,16 +320,7 @@
   background: rgba(16, 185, 129, 0.4);
 }
 
-/* Subtle grain texture */
-.grain::after {
-  content: '';
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0.015;
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 512 512' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  z-index: 9999;
-}
+/* Surface utilities */
 
 /* Premium Native Select Dropdowns */
 select {
