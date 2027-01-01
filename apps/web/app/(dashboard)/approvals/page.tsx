@@ -1,10 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Send, X } from "lucide-react";
+import { Check, ExternalLink, MessageCircle, Send, X } from "lucide-react";
 import { apiFetch, formatLabel } from "@/lib/api";
+import { buildDefaultWhatsAppIntro, buildWhatsAppUrl } from "@/lib/whatsapp";
+import { EMAIL_TEMPLATE_PRESETS, applyTemplate } from "@/lib/templates";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
+import { CustomSelect } from "@/components/ui/custom-select";
 
 export default function ApprovalsPage() {
   const queryClient = useQueryClient();
@@ -13,33 +17,53 @@ export default function ApprovalsPage() {
     queryFn: () => apiFetch<any[]>("/approvals"),
   });
   const [selected, setSelected] = useState<any | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [templateId, setTemplateId] = useState("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [note, setNote] = useState("");
   const [msg, setMsg] = useState("");
-  const [busyAction, setBusyAction] = useState<"" | "approve" | "reject" | "send">("");
+  const [busyAction, setBusyAction] = useState<"" | "approve" | "reject" | "send" | "bulk">("");
   const [dispatchedIds, setDispatchedIds] = useState<string[]>([]);
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     await queryClient.invalidateQueries({ queryKey: ["approvals"] });
     await queryClient.invalidateQueries({ queryKey: ["overview"] });
-  };
+  }, [queryClient]);
 
-  const pick = (item: any) => {
+  const pick = useCallback((item: any) => {
     setSelected(item);
     setSubject(item.subject);
     setBody(item.body);
     setNote("");
-  };
+    setTemplateId("");
+  }, []);
 
   useEffect(() => {
     if (items.length > 0 && !selected) {
       pick(items[0]);
     }
-  }, [items, selected]);
+  }, [items, selected, pick]);
 
-  const handleApprove = async () => {
-    if (!selected || busyAction) return;
+  const handleApplyTemplate = (tid: string) => {
+    setTemplateId(tid);
+    const preset = EMAIL_TEMPLATE_PRESETS.find((t) => t.id === tid);
+    if (!preset || !selected) return;
+    const rendered = applyTemplate(preset, {
+      business_name: selected.business_name,
+      city: selected.city,
+      audit_score: selected.audit_score,
+      lcp_ms: selected.lcp_ms,
+      recommended_service: selected.recommended_service,
+    });
+    setSubject(rendered.subject);
+    setBody(rendered.body);
+    setMsg(`Applied template "${preset.label}". Review before approving.`);
+  };
+
+  const handleApprove = useCallback(async () => {
+    if (!selected || selected.status !== "pending" || busyAction) return;
     setMsg("");
     setBusyAction("approve");
     try {
@@ -60,10 +84,10 @@ export default function ApprovalsPage() {
     } finally {
       setBusyAction("");
     }
-  };
+  }, [selected, busyAction, subject, body, note, load]);
 
-  const handleReject = async () => {
-    if (!selected || busyAction) return;
+  const handleReject = useCallback(async () => {
+    if (!selected || selected.status !== "pending" || busyAction) return;
     setMsg("");
     setBusyAction("reject");
     try {
@@ -72,6 +96,26 @@ export default function ApprovalsPage() {
         body: JSON.stringify({ note: note || "Rejected in human review" }),
       });
       setMsg("Message rejected and recorded in immutable approval log.");
+      await load();
+    } catch (e: any) {
+      setMsg(e.message);
+    } finally {
+      setBusyAction("");
+    }
+  }, [selected, busyAction, note, load]);
+
+  const handleBulk = async (action: "approve" | "reject") => {
+    if (selectedIds.length === 0 || busyAction) return;
+    setMsg("");
+    setBusyAction("bulk");
+    try {
+      const res = await apiFetch<any>("/approvals/bulk-action", {
+        method: "POST",
+        body: JSON.stringify({ ids: selectedIds, action, note }),
+      });
+      const failNote = (res.failed || []).length ? `, ${res.failed.length} failed` : "";
+      setMsg(`Bulk ${action}: ${res.succeeded} succeeded${failNote}.`);
+      setSelectedIds([]);
       await load();
     } catch (e: any) {
       setMsg(e.message);
@@ -94,19 +138,95 @@ export default function ApprovalsPage() {
     }
   };
 
+  // Keyboard shortcuts: J/K navigate, A approve, R reject, E focus body editor
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target as HTMLElement)?.isContentEditable) return;
+      if (items.length === 0) return;
+      const curIdx = selected ? items.findIndex((x) => x.id === selected.id) : 0;
+      const k = e.key.toLowerCase();
+      if (k === "j") {
+        e.preventDefault();
+        pick(items[Math.min(items.length - 1, curIdx + 1)]);
+      } else if (k === "k") {
+        e.preventDefault();
+        pick(items[Math.max(0, curIdx - 1)]);
+      } else if (k === "a" && selected?.status === "pending") {
+        e.preventDefault();
+        handleApprove();
+      } else if (k === "r" && selected?.status === "pending") {
+        e.preventDefault();
+        handleReject();
+      } else if (k === "e" && selected?.status === "pending") {
+        e.preventDefault();
+        bodyRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [items, selected, pick, handleApprove, handleReject]);
+
+  const pendingItems = items.filter((a) => a.status === "pending");
+  const toggleCheck = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+  const toggleAllPending = () => {
+    if (selectedIds.length === pendingItems.length) setSelectedIds([]);
+    else setSelectedIds(pendingItems.map((p) => p.id));
+  };
+
+  const whatsappUrl = selected
+    ? buildWhatsAppUrl(
+        selected.phone,
+        buildDefaultWhatsAppIntro({
+          businessName: selected.business_name,
+          city: selected.city,
+          auditScore: selected.audit_score,
+          lcpMs: selected.lcp_ms,
+          recommendedService: selected.recommended_service,
+        })
+      )
+    : null;
+
   return (
     <div>
       <PageHeader
         title="Approval Center"
-        description="100% of initial outreach requires human approval bound to an immutable SHA-256 content hash."
+        description="100% of initial outreach requires human approval bound to an immutable SHA-256 content hash. Shortcuts: J/K navigate · A approve · R reject · E edit."
       />
 
       {msg && <div className="mb-4 rounded-md bg-brand-50 border border-teal-200 px-3 py-2 text-xs text-brand-800">{msg}</div>}
 
+      {selectedIds.length > 0 && (
+        <div className="mb-4 card px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-brand-50/40 border-teal-200">
+          <span className="text-xs font-semibold text-brand-800">
+            {selectedIds.length} pending item(s) selected
+          </span>
+          <div className="flex gap-2">
+            <button onClick={() => handleBulk("approve")} disabled={!!busyAction} className="btn-primary text-xs py-1.5 px-3">
+              <Check className="h-3.5 w-3.5" /> Bulk Approve
+            </button>
+            <button onClick={() => handleBulk("reject")} disabled={!!busyAction} className="btn-secondary text-xs py-1.5 px-3 text-rose-600 border-rose-200">
+              <X className="h-3.5 w-3.5" /> Bulk Reject
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="card divide-y divide-slate-100 h-fit">
-          <div className="px-4 py-3 text-xs font-semibold uppercase text-slate-500">
-            Queue ({loading ? "…" : items.length})
+          <div className="px-4 py-3 flex items-center justify-between gap-2 text-xs font-semibold uppercase text-slate-500">
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={pendingItems.length > 0 && selectedIds.length === pendingItems.length}
+                onChange={toggleAllPending}
+                disabled={pendingItems.length === 0}
+              />
+              <span>Queue ({loading ? "…" : items.length})</span>
+            </label>
+            <span className="text-[10px] font-normal lowercase">{pendingItems.length} pending</span>
           </div>
           {loading && (
             <div className="p-4 space-y-3 animate-pulse">
@@ -122,19 +242,30 @@ export default function ApprovalsPage() {
             <div className="px-4 py-6 text-xs text-slate-500 text-center">No approvals in queue.</div>
           )}
           {items.map((a) => (
-            <button
+            <div
               key={a.id}
               onClick={() => pick(a)}
-              className={`w-full text-left px-4 py-3 hover:bg-slate-50 transition-colors ${
+              className={`w-full text-left px-4 py-3 flex items-start gap-2.5 cursor-pointer hover:bg-slate-50 transition-colors ${
                 selected?.id === a.id ? "bg-brand-50/70" : ""
               }`}
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-medium text-slate-900 truncate">{a.business_name}</span>
-                <StatusBadge value={a.status} />
+              {a.status === "pending" && (
+                <input
+                  type="checkbox"
+                  className="mt-1 shrink-0"
+                  checked={selectedIds.includes(a.id)}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={() => toggleCheck(a.id)}
+                />
+              )}
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-medium text-slate-900 truncate">{a.business_name}</span>
+                  <StatusBadge value={a.status} />
+                </div>
+                <div className="text-xs text-slate-500 truncate mt-0.5">{a.recipient_email}</div>
               </div>
-              <div className="text-xs text-slate-500 truncate mt-0.5">{a.recipient_email}</div>
-            </button>
+            </div>
           ))}
         </div>
 
@@ -148,7 +279,39 @@ export default function ApprovalsPage() {
                   <h2 className="text-base font-semibold text-slate-900">{selected.business_name}</h2>
                   <p className="text-xs text-slate-500">{formatLabel(selected.specialty)} · {selected.city} · To: {selected.recipient_email}</p>
                 </div>
-                <StatusBadge value={selected.status} />
+                <div className="flex items-center gap-2">
+                  {whatsappUrl && (
+                    <a
+                      href={whatsappUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn-secondary text-xs py-1 px-2.5 text-emerald-600 border-emerald-500/30"
+                      title="Open manual pre-filled WhatsApp message"
+                    >
+                      <MessageCircle className="h-3.5 w-3.5" /> WhatsApp
+                    </a>
+                  )}
+                  <StatusBadge value={selected.status} />
+                </div>
+              </div>
+
+              {/* Pinned Audit Snapshot */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span>Audit: <strong className="tabular-nums text-slate-900">{selected.audit_score ?? "—"}</strong></span>
+                  <span>LH Perf: <strong className="tabular-nums text-slate-900">{selected.lighthouse_perf ?? "—"}</strong></span>
+                  <span>Mobile LCP: <strong className="tabular-nums text-slate-900">{selected.lcp_ms != null ? `${(selected.lcp_ms / 1000).toFixed(2)}s` : "—"}</strong></span>
+                  {selected.is_placeholder && (
+                    <span className="rounded bg-rose-500/15 border border-rose-500/30 text-rose-600 px-1.5 py-0.5 font-semibold text-[10px]">
+                      Placeholder Site
+                    </span>
+                  )}
+                </div>
+                {selected.latest_audit_id && (
+                  <Link href={`/audits/${selected.latest_audit_id}`} className="text-brand-700 font-medium hover:underline inline-flex items-center gap-1">
+                    Full Audit <ExternalLink className="h-3 w-3" />
+                  </Link>
+                )}
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
@@ -161,7 +324,7 @@ export default function ApprovalsPage() {
                       ))}
                     </ul>
                   ) : (
-                    <p className="text-slate-500 italic">No website audit evidence linked (prospect has no audited site yet).</p>
+                    <p className="text-slate-500 italic">No website audit evidence linked.</p>
                   )}
                 </div>
                 <div className="rounded bg-slate-50 border border-slate-200 p-3">
@@ -177,13 +340,31 @@ export default function ApprovalsPage() {
                 </div>
               </div>
 
+              {selected.status === "pending" && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="label mb-0">Apply Industry Template (optional)</label>
+                  <CustomSelect
+                    compact
+                    className="w-full sm:w-72"
+                    value={templateId}
+                    onChange={handleApplyTemplate}
+                    placeholder="Choose template preset…"
+                    options={EMAIL_TEMPLATE_PRESETS.map((t) => ({
+                      value: t.id,
+                      label: t.label,
+                      sublabel: t.industry,
+                    }))}
+                  />
+                </div>
+              )}
+
               <div>
                 <label className="label">Subject</label>
                 <input className="input" value={subject} disabled={selected.status !== "pending"} onChange={(e) => setSubject(e.target.value)} />
               </div>
               <div>
                 <label className="label">Message Body</label>
-                <textarea className="input min-h-[190px] font-sans" value={body} disabled={selected.status !== "pending"} onChange={(e) => setBody(e.target.value)} />
+                <textarea ref={bodyRef} className="input min-h-[190px] font-sans" value={body} disabled={selected.status !== "pending"} onChange={(e) => setBody(e.target.value)} />
               </div>
               <div className="text-[11px] font-mono text-slate-500 truncate">
                 SHA-256 Content Hash: {selected.content_hash}
@@ -194,10 +375,10 @@ export default function ApprovalsPage() {
                   <input className="input" placeholder="Optional reviewer note..." value={note} onChange={(e) => setNote(e.target.value)} />
                   <div className="flex gap-2">
                     <button onClick={handleApprove} disabled={!!busyAction} className="btn-primary">
-                      <Check className="h-4 w-4" /> {busyAction === "approve" ? "Approving…" : "Approve Version"}
+                      <Check className="h-4 w-4" /> {busyAction === "approve" ? "Approving…" : "Approve Version (A)"}
                     </button>
                     <button onClick={handleReject} disabled={!!busyAction} className="btn-secondary text-red-700 border-red-200 hover:bg-red-50">
-                      <X className="h-4 w-4" /> {busyAction === "reject" ? "Rejecting…" : "Reject"}
+                      <X className="h-4 w-4" /> {busyAction === "reject" ? "Rejecting…" : "Reject (R)"}
                     </button>
                   </div>
                 </div>

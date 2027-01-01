@@ -3,8 +3,9 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, CheckCircle2, ExternalLink, Globe, Plus, Sparkles, Trash2 } from "lucide-react";
+import { ArrowLeft, CheckCircle2, ExternalLink, Globe, MessageCircle, Plus, Sparkles, Trash2 } from "lucide-react";
 import { apiFetch, formatLabel } from "@/lib/api";
+import { buildDefaultWhatsAppIntro, buildWhatsAppUrl } from "@/lib/whatsapp";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 import { CustomSelect } from "@/components/ui/custom-select";
 import { CustomDatePicker } from "@/components/ui/custom-date-picker";
@@ -199,6 +200,21 @@ export default function LeadDetailPage() {
         description={`${formatLabel(lead.specialty)} · ${lead.city}, ${lead.state}`}
         actions={
           <>
+            {(() => {
+              const waUrl = buildWhatsAppUrl(
+                lead.phone,
+                buildDefaultWhatsAppIntro({
+                  businessName: lead.business_name,
+                  city: lead.city,
+                  auditScore: lead.audit_score,
+                })
+              );
+              return waUrl ? (
+                <a href={waUrl} target="_blank" rel="noopener noreferrer" className="btn-secondary text-emerald-600 border-emerald-500/30">
+                  <MessageCircle className="h-4 w-4" /> WhatsApp Draft
+                </a>
+              ) : null;
+            })()}
             <button onClick={runResearch} disabled={busy} className="btn-secondary">
               <Sparkles className="h-4 w-4" /> Run Research
             </button>

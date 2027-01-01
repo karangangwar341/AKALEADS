@@ -23,6 +23,7 @@ from database.models import (
     Message,
     SuppressionEntry,
     User,
+    WebsiteAudit,
 )
 from database.session import get_db
 from dependencies import get_current_user, require_roles
@@ -43,8 +44,19 @@ class RejectRequest(BaseModel):
     note: str = ""
 
 
+class BulkApprovalRequest(BaseModel):
+    ids: list[UUID]
+    action: str  # "approve" | "reject"
+    note: str = ""
+
+
 def _serialize_approval(a: Approval, db: Session) -> dict:
     lead = db.get(Lead, a.lead_id)
+    latest_audit = db.scalars(
+        select(WebsiteAudit).where(WebsiteAudit.lead_id == a.lead_id).order_by(WebsiteAudit.created_at.desc())
+    ).first()
+    meta = (latest_audit.page_metadata or {}) if latest_audit else {}
+    psi = meta.get("pagespeed") or {}
     events = db.scalars(select(ApprovalEvent).where(ApprovalEvent.approval_id == a.id).order_by(ApprovalEvent.created_at.desc())).all()
     return {
         "id": str(a.id),
@@ -52,8 +64,14 @@ def _serialize_approval(a: Approval, db: Session) -> dict:
         "business_name": lead.business_name if lead else "Unknown",
         "specialty": lead.specialty if lead else "",
         "city": lead.city if lead else "",
+        "phone": lead.phone if lead else "",
         "website_url": lead.website_url if lead else "",
         "audit_score": lead.audit_score if lead else None,
+        "latest_audit_id": str(latest_audit.id) if latest_audit else None,
+        "lighthouse_perf": psi.get("performance_score"),
+        "lcp_ms": psi.get("lcp_ms"),
+        "is_placeholder": bool(meta.get("is_placeholder")),
+        "recommended_service": latest_audit.recommended_service if latest_audit else "",
         "campaign_id": str(a.campaign_id) if a.campaign_id else None,
         "recipient_email": a.recipient_email,
         "subject": a.subject,
@@ -208,6 +226,35 @@ def approve_message(
     return success_response(result)
 
 
+@router.post("/approvals/bulk-action")
+def bulk_approval_action(
+    payload: BulkApprovalRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "reviewer")),
+):
+    """Bulk approve or reject pending outreach items with full suppression & immutable-hash enforcement."""
+    action = (payload.action or "").lower().strip()
+    if action not in {"approve", "reject"}:
+        raise ConflictError("Action must be 'approve' or 'reject'")
+    if len(payload.ids) > 50:
+        raise ConflictError("Bulk action is capped at 50 items per request")
+
+    succeeded = 0
+    failed: list[dict] = []
+    for aid in payload.ids:
+        try:
+            if action == "approve":
+                approve_message(aid, ApproveRequest(note=payload.note or "Bulk approved"), db=db, user=user)
+            else:
+                reject_message(aid, RejectRequest(note=payload.note or "Bulk rejected"), db=db, user=user)
+            succeeded += 1
+        except Exception as exc:
+            db.rollback()
+            failed.append({"id": str(aid), "error": str(getattr(exc, "message", exc))})
+
+    return success_response({"action": action, "succeeded": succeeded, "failed": failed})
+
+
 @router.post("/approvals/{approval_id}/reject")
 def reject_message(
     approval_id: UUID,
@@ -254,3 +301,32 @@ def reject_message(
     if resume_info is not None:
         result["langgraph_resume"] = resume_info
     return success_response(result)
+
+
+@router.post("/approvals/bulk-action")
+def bulk_approval_action(
+    payload: BulkApprovalRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "reviewer")),
+):
+    """Bulk approve or reject pending outreach items with full suppression & immutable-hash enforcement."""
+    action = (payload.action or "").lower().strip()
+    if action not in {"approve", "reject"}:
+        raise ConflictError("Action must be 'approve' or 'reject'")
+    if len(payload.ids) > 50:
+        raise ConflictError("Bulk action is capped at 50 items per request")
+
+    succeeded = 0
+    failed: list[dict] = []
+    for aid in payload.ids:
+        try:
+            if action == "approve":
+                approve_message(aid, ApproveRequest(note=payload.note or "Bulk approved"), db=db, user=user)
+            else:
+                reject_message(aid, RejectRequest(note=payload.note or "Bulk rejected"), db=db, user=user)
+            succeeded += 1
+        except Exception as exc:
+            db.rollback()
+            failed.append({"id": str(aid), "error": str(getattr(exc, "message", exc))})
+
+    return success_response({"action": action, "succeeded": succeeded, "failed": failed})

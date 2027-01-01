@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, Download } from "lucide-react";
+import { ArrowLeft, Download, Eye, Share2 } from "lucide-react";
 import { API_BASE, apiFetch, formatLabel, getToken } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 
@@ -11,7 +11,23 @@ export default function AuditDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [audit, setAudit] = useState<any>(null);
   const [exporting, setExporting] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [exportMsg, setExportMsg] = useState("");
+
+  const copyShareLink = async () => {
+    setSharing(true);
+    setExportMsg("");
+    try {
+      const res = await apiFetch<any>(`/audits/${id}/share-link`, { method: "POST" });
+      const fullUrl = `${window.location.origin}${res.share_path}`;
+      await navigator.clipboard?.writeText(fullUrl).catch(() => {});
+      setExportMsg(`Shareable link copied (expires ${new Date(res.expires_at).toLocaleDateString()}): ${fullUrl}`);
+    } catch (err: any) {
+      setExportMsg(err?.message || "Could not create share link.");
+    } finally {
+      setSharing(false);
+    }
+  };
 
   useEffect(() => {
     apiFetch(`/audits/${id}`).then(setAudit).catch((err) => setExportMsg(err.message));
@@ -64,6 +80,12 @@ export default function AuditDetailPage() {
         description={`${audit.target_url} · ${audit.pages_crawled || 1} page(s) crawled`}
         actions={
           <>
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600" title="Tracked views on shared audit link">
+              <Eye className="h-3.5 w-3.5 text-emerald-500" /> {audit.view_count ?? 0} views
+            </span>
+            <button onClick={copyShareLink} disabled={sharing} className="btn-secondary">
+              <Share2 className="h-4 w-4" /> {sharing ? "Creating…" : "Copy Share Link"}
+            </button>
             <button onClick={exportReport} disabled={exporting} className="btn-secondary">
               <Download className="h-4 w-4" /> {exporting ? "Exporting…" : "Export HTML Report"}
             </button>

@@ -1,0 +1,193 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { useParams } from "next/navigation";
+import { CheckCircle2, ExternalLink, Globe, ShieldCheck } from "lucide-react";
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
+
+function labelOf(s: string) {
+  return (s || "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+export default function SharedAuditReportPage() {
+  const { token } = useParams<{ token: string }>();
+  const [data, setData] = useState<any>(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!token) return;
+    fetch(`${API_BASE}/public/audits/${encodeURIComponent(token)}`)
+      .then(async (r) => {
+        const json = await r.json().catch(() => ({}));
+        if (!r.ok || json.success === false) {
+          throw new Error(json?.error?.message || "This audit link is invalid or has expired.");
+        }
+        setData(json.data);
+      })
+      .catch((e) => setError(e.message));
+  }, [token]);
+
+  if (error) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-2xl border border-slate-800 bg-slate-900 p-8 text-center space-y-3">
+          <img src="/logo.svg" alt="AKA Innovations" className="h-10 w-10 mx-auto" />
+          <h1 className="text-lg font-semibold">Report Unavailable</h1>
+          <p className="text-sm text-slate-400">{error}</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!data) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-300 flex items-center justify-center p-6">
+        <div className="flex items-center gap-3 text-sm">
+          <div className="h-5 w-5 rounded-full border-2 border-emerald-500 border-t-transparent animate-spin" />
+          Loading website audit report…
+        </div>
+      </div>
+    );
+  }
+
+  const psi = data.pagespeed || {};
+  const score = data.overall_score;
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 py-10 px-4 sm:px-6">
+      <div className="max-w-4xl mx-auto space-y-6">
+        <header className="rounded-2xl border border-slate-800 bg-slate-900/90 p-6 flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-widest text-emerald-400">
+              <img src="/logo.svg" alt="AKA Innovations" className="h-5 w-5" />
+              AKA Innovations · Website Audit Report
+            </div>
+            <h1 className="text-2xl font-bold text-white">{data.business_name}</h1>
+            <a
+              href={data.target_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 text-sm text-slate-400 hover:text-emerald-400"
+            >
+              <Globe className="h-3.5 w-3.5" /> {data.target_url} <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
+          <div className="text-right">
+            <div className="text-xs uppercase text-slate-400">Overall Score</div>
+            <div
+              className={`text-4xl font-bold tabular-nums ${
+                score == null ? "text-slate-400" : score >= 85 ? "text-emerald-400" : score >= 60 ? "text-amber-400" : "text-rose-400"
+              }`}
+            >
+              {score ?? "—"}
+              <span className="text-base text-slate-500">/100</span>
+            </div>
+          </div>
+        </header>
+
+        <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+            <div className="text-xs text-slate-400">HTTPS / SSL</div>
+            <div className="text-sm font-semibold mt-1 inline-flex items-center gap-1 text-emerald-400">
+              <ShieldCheck className="h-4 w-4" /> {data.has_ssl ? "Enabled" : "Missing"}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+            <div className="text-xs text-slate-400">Pages Reviewed</div>
+            <div className="text-sm font-semibold mt-1 tabular-nums">{data.pages_crawled}</div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+            <div className="text-xs text-slate-400">Lighthouse Perf</div>
+            <div className="text-sm font-semibold mt-1 tabular-nums">{psi.performance_score ?? "—"}</div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+            <div className="text-xs text-slate-400">Mobile LCP</div>
+            <div className="text-sm font-semibold mt-1 tabular-nums">
+              {psi.lcp_ms != null ? `${(psi.lcp_ms / 1000).toFixed(2)}s` : "—"}
+            </div>
+          </div>
+        </section>
+
+        <section className="rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-2">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-300">Executive Summary</h2>
+          <p className="text-sm text-slate-300 leading-relaxed">{data.summary}</p>
+          <p className="text-xs text-emerald-400 font-medium pt-1">
+            Recommended Focus: {data.recommended_service}
+          </p>
+        </section>
+
+        <section className="rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-3">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-300">Category Breakdown</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            {Object.entries(data.category_scores || {}).map(([k, v]: [string, any]) => (
+              <div key={k}>
+                <div className="flex justify-between text-xs mb-1">
+                  <span className="text-slate-300">{labelOf(k)}</span>
+                  <span className="font-semibold tabular-nums">{v}/100</span>
+                </div>
+                <div className="h-2 rounded bg-slate-800 overflow-hidden">
+                  <div className="h-full bg-emerald-500" style={{ width: `${Math.min(100, Number(v))}%` }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="space-y-3">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-300">
+            Evidence-Backed Findings ({(data.findings || []).length})
+          </h2>
+          {(data.findings || []).length === 0 ? (
+            <div className="rounded-xl border border-slate-800 bg-slate-900 p-6 text-center text-sm text-emerald-400 inline-flex items-center justify-center gap-2 w-full">
+              <CheckCircle2 className="h-4 w-4" /> No critical issues detected during this automated review.
+            </div>
+          ) : (
+            (data.findings || []).map((f: any, idx: number) => (
+              <div key={idx} className="rounded-xl border border-slate-800 bg-slate-900 p-4 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <span
+                    className={`rounded-full px-2 py-0.5 font-semibold uppercase ${
+                      f.severity === "high"
+                        ? "bg-rose-500/20 text-rose-300 border border-rose-500/30"
+                        : f.severity === "medium"
+                        ? "bg-amber-500/20 text-amber-300 border border-amber-500/30"
+                        : "bg-slate-800 text-slate-300 border border-slate-700"
+                    }`}
+                  >
+                    {f.severity}
+                  </span>
+                  <span className="uppercase text-slate-400">{labelOf(f.category)}</span>
+                </div>
+                <h3 className="text-sm font-semibold text-white">{f.title}</h3>
+                <p className="text-xs text-slate-300">{f.description}</p>
+                {f.observed && (
+                  <div className="rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-[11px] font-mono text-slate-400">
+                    Observed: {f.observed}
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </section>
+
+        <footer className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-5 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-sm font-semibold text-white">Prepared by AKA Innovations</div>
+            <div className="text-xs text-emerald-200/80">
+              Websites, custom software portals, speed optimization & automation.
+            </div>
+          </div>
+          <a
+            href="https://akainnovations.com"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs px-4 py-2 transition-colors"
+          >
+            Visit akainnovations.com <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+        </footer>
+      </div>
+    </div>
+  );
+}

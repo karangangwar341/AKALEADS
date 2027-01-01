@@ -1,19 +1,22 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import base64
+import hashlib
+import hmac
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ai.services.scoring import calculate_opportunity_score
 from config import get_settings
-from core.exceptions import AppError, NotFoundError
+from core.exceptions import AppError, NotFoundError, UnauthorizedError
 from core.responses import success_response
-from database.models import Activity, AuditFinding, AuditLog, Lead, ProviderUsage, SuppressionEntry, User, WebsiteAudit
+from database.models import Activity, AnalyticsEvent, AuditFinding, AuditLog, Lead, ProviderUsage, SuppressionEntry, User, WebsiteAudit
 from database.session import get_db
 from dependencies import get_current_user
 from integrations.crawling.auditor import run_website_audit
@@ -30,7 +33,52 @@ class RunAuditRequest(BaseModel):
     force_browser: bool = False
 
 
-def _serialize_audit(audit: WebsiteAudit, include_findings: bool = False) -> dict:
+def _sign_audit_share_token(audit_id: UUID, ttl_days: int = 30) -> tuple[str, datetime]:
+    settings = get_settings()
+    exp = datetime.now(timezone.utc) + timedelta(days=ttl_days)
+    exp_ts = int(exp.timestamp())
+    msg = f"{audit_id}.{exp_ts}".encode("utf-8")
+    sig = hmac.new(settings.secret_key.encode("utf-8"), msg, hashlib.sha256).hexdigest()[:24]
+    raw = f"{audit_id}.{exp_ts}.{sig}".encode("utf-8")
+    token = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    return token, exp
+
+
+def _verify_audit_share_token(token: str) -> UUID:
+    settings = get_settings()
+    try:
+        padded = token + "=" * (-len(token) % 4)
+        decoded = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+        parts = decoded.split(".")
+        if len(parts) != 3:
+            raise ValueError("Invalid token shape")
+        audit_id_str, exp_str, sig = parts
+        exp_ts = int(exp_str)
+        if datetime.now(timezone.utc).timestamp() > exp_ts:
+            raise UnauthorizedError("Share link has expired")
+        msg = f"{audit_id_str}.{exp_str}".encode("utf-8")
+        expected = hmac.new(settings.secret_key.encode("utf-8"), msg, hashlib.sha256).hexdigest()[:24]
+        if not hmac.compare_digest(expected, sig):
+            raise UnauthorizedError("Invalid share link signature")
+        return UUID(audit_id_str)
+    except UnauthorizedError:
+        raise
+    except Exception as exc:
+        raise UnauthorizedError("Invalid share link token") from exc
+
+
+def _audit_view_count(db: Session, audit_id: UUID) -> int:
+    return int(
+        db.scalar(
+            select(func.count(AnalyticsEvent.id)).where(
+                AnalyticsEvent.type == "audit_report_viewed",
+                AnalyticsEvent.path == f"/r/{audit_id}",
+            )
+        ) or 0
+    )
+
+
+def _serialize_audit(audit: WebsiteAudit, include_findings: bool = False, view_count: int | None = None) -> dict:
     data = {
         "id": str(audit.id),
         "lead_id": str(audit.lead_id),
@@ -49,6 +97,7 @@ def _serialize_audit(audit: WebsiteAudit, include_findings: bool = False) -> dic
         "completed_at": audit.completed_at.isoformat() if audit.completed_at else None,
         "created_at": audit.created_at.isoformat() if audit.created_at else None,
         "finding_count": len(audit.findings),
+        "view_count": view_count if view_count is not None else 0,
     }
     if include_findings:
         data["findings"] = [
@@ -87,9 +136,102 @@ def get_audit(audit_id: UUID, db: Session = Depends(get_db), _: User = Depends(g
     if not audit:
         raise NotFoundError("WebsiteAudit", str(audit_id))
     lead = db.get(Lead, audit.lead_id)
-    d = _serialize_audit(audit, include_findings=True)
+    d = _serialize_audit(audit, include_findings=True, view_count=_audit_view_count(db, audit.id))
     d["business_name"] = lead.business_name if lead else "Unknown"
     return success_response(d)
+
+
+@router.post("/audits/{audit_id}/share-link")
+def create_audit_share_link(
+    audit_id: UUID,
+    ttl_days: int = 30,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    audit = db.get(WebsiteAudit, audit_id)
+    if not audit:
+        raise NotFoundError("WebsiteAudit", str(audit_id))
+    capped_days = max(1, min(int(ttl_days), 90))
+    token, exp = _sign_audit_share_token(audit.id, ttl_days=capped_days)
+    db.add(AuditLog(
+        actor_email=user.email,
+        action="audit.share_link_created",
+        resource_type="website_audit",
+        resource_id=str(audit.id),
+        details={"ttl_days": capped_days},
+    ))
+    db.commit()
+    return success_response({
+        "audit_id": str(audit.id),
+        "token": token,
+        "share_path": f"/r/{token}",
+        "expires_at": exp.isoformat(),
+        "view_count": _audit_view_count(db, audit.id),
+    })
+
+
+@router.get("/public/audits/{token}")
+def get_public_shared_audit(token: str, db: Session = Depends(get_db)):
+    """Read-only public audit report signed via HMAC; tracks views as buyer intent without exposing internal data."""
+    audit_id = _verify_audit_share_token(token)
+    audit = db.get(WebsiteAudit, audit_id)
+    if not audit:
+        raise NotFoundError("WebsiteAudit", str(audit_id))
+    lead = db.get(Lead, audit.lead_id)
+
+    # Record view event and throttle Activity timeline entry to avoid reload spam (1 per 15 min)
+    now = datetime.now(timezone.utc)
+    recent_act = db.scalars(
+        select(Activity)
+        .where(
+            Activity.lead_id == audit.lead_id,
+            Activity.activity_type == "audit_viewed",
+            Activity.created_at >= now - timedelta(minutes=15),
+        )
+        .limit(1)
+    ).first()
+    db.add(AnalyticsEvent(
+        type="audit_report_viewed",
+        path=f"/r/{audit.id}",
+        metadata_json={"audit_id": str(audit.id), "lead_id": str(audit.lead_id)},
+    ))
+    if not recent_act:
+        db.add(Activity(
+            lead_id=audit.lead_id,
+            activity_type="audit_viewed",
+            summary=f"Shared audit report for {audit.target_url} was opened (buyer intent signal).",
+            actor_name="Shared Report",
+        ))
+    db.commit()
+
+    meta = audit.page_metadata or {}
+    return success_response({
+        "business_name": lead.business_name if lead else "Business",
+        "city": lead.city if lead else "",
+        "target_url": audit.target_url,
+        "status": audit.status,
+        "http_status": audit.http_status,
+        "has_ssl": audit.has_ssl,
+        "overall_score": audit.overall_score,
+        "category_scores": audit.category_scores,
+        "pages_crawled": audit.pages_crawled,
+        "recommended_service": audit.recommended_service,
+        "summary": audit.summary,
+        "pagespeed": meta.get("pagespeed") or {},
+        "is_placeholder": bool(meta.get("is_placeholder")),
+        "completed_at": audit.completed_at.isoformat() if audit.completed_at else None,
+        "findings": [
+            {
+                "category": f.category,
+                "severity": f.severity,
+                "title": f.title,
+                "description": f.description,
+                "page_url": f.page_url,
+                "observed": (f.evidence or {}).get("observed", ""),
+            }
+            for f in audit.findings
+        ],
+    })
 
 
 @router.get("/audits/{audit_id}/report", response_class=HTMLResponse)
