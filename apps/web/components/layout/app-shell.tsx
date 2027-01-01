@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { apiFetch, clearAuth, getStoredUser, subscribeApiLoading, type AuthUser } from "@/lib/api";
+import { NextCycleTimer } from "@/components/layout/next-cycle-timer";
 
 const NAV_GROUPS = [
   {
@@ -377,6 +378,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex items-center gap-2.5 sm:gap-3 ml-auto">
+            <NextCycleTimer />
+
             <Link
               href="/approvals"
               className="relative p-2.5 rounded-xl text-muted hover:bg-primary/10 hover:text-primary transition-all duration-300 group"
