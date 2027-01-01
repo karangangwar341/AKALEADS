@@ -9,7 +9,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from integrations.crawling.crawl4ai_crawler import crawl_with_crawl4ai
-from integrations.crawling.pagespeed import fetch_pagespeed_metrics
+from integrations.crawling.pagespeed import PageSpeedMetrics, fetch_pagespeed_metrics
 from integrations.crawling.ssrf import UnsafeURLError, validate_safe_url
 
 _EMAIL_REGEX = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
@@ -702,6 +702,103 @@ def _looks_like_js_shell(html: str) -> bool:
     return False
 
 
+_CATEGORY_WEIGHTS: dict[str, float] = {
+    "performance": 25.0,
+    "conversion": 18.0,
+    "seo": 15.0,
+    "technical": 14.0,
+    "mobile": 10.0,
+    "accessibility": 8.0,
+    "content": 6.0,
+    "trust": 4.0,
+}
+
+
+def compute_weighted_overall_score(category_scores: dict[str, float]) -> float:
+    """Compute a weighted overall score emphasizing real performance, conversion, SEO, and technical health."""
+    if not category_scores:
+        return 0.0
+    total_w = 0.0
+    weighted_sum = 0.0
+    for cat, val in category_scores.items():
+        w = _CATEGORY_WEIGHTS.get(cat, 8.0)
+        weighted_sum += float(val) * w
+        total_w += w
+    return round(weighted_sum / total_w, 1) if total_w > 0 else 0.0
+
+
+def _finding_group_key(f: AuditFindingData) -> str:
+    """Normalize dynamic numeric prefixes so repeated subpage findings group cleanly."""
+    t = f.title.lower()
+    if t.startswith("heavy page payload"):
+        return f"{f.category}:heavy_payload"
+    if t.startswith("page title is long"):
+        return f"{f.category}:long_title"
+    if t.startswith("multiple h1 headings"):
+        return f"{f.category}:multiple_h1"
+    if "images missing alt text" in t:
+        return f"{f.category}:missing_alt"
+    return f"{f.category}:{t}"
+
+
+def _dedupe_findings(findings: list[AuditFindingData]) -> list[AuditFindingData]:
+    """Group repeated identical finding classes across pages while preserving affected URLs."""
+    sev_rank = {"high": 3, "medium": 2, "low": 1, "info": 0}
+    grouped: dict[str, list[AuditFindingData]] = {}
+    order: list[str] = []
+    for f in findings:
+        key = _finding_group_key(f)
+        if key not in grouped:
+            grouped[key] = []
+            order.append(key)
+        grouped[key].append(f)
+
+    result: list[AuditFindingData] = []
+    for key in order:
+        items = grouped[key]
+        if len(items) == 1:
+            result.append(items[0])
+            continue
+        primary = sorted(
+            items,
+            key=lambda x: (
+                0 if (x.evidence or {}).get("scope") == "homepage HTML" else 1,
+                -sev_rank.get(x.severity, 0),
+            ),
+        )[0]
+        extra_urls = [x.page_url for x in items if x.page_url != primary.page_url]
+        unique_extra = list(dict.fromkeys(extra_urls))
+        if unique_extra:
+            obs = str((primary.evidence or {}).get("observed") or "")
+            suffix = f" (+{len(unique_extra)} other page(s): {', '.join(unique_extra[:3])})"
+            ev = dict(primary.evidence or {})
+            ev["observed"] = f"{obs}{suffix}" if obs else suffix.strip()
+            ev["affected_pages"] = [primary.page_url, *unique_extra]
+            primary.evidence = ev
+            if max(sev_rank.get(x.severity, 0) for x in items) > sev_rank.get(primary.severity, 0):
+                primary.severity = max(items, key=lambda x: sev_rank.get(x.severity, 0)).severity
+        result.append(primary)
+    return result
+
+
+def pick_recommended_service(
+    overall_score: float,
+    *,
+    is_placeholder: bool = False,
+    psi_performance_score: float | None = None,
+    psi_lcp_ms: float | None = None,
+) -> str:
+    if is_placeholder:
+        return "New Website Design & Launch"
+    if overall_score < 65:
+        return "Website Redesign & Conversion Flow"
+    if (psi_performance_score is not None and psi_performance_score < 70) or (psi_lcp_ms is not None and psi_lcp_ms > 4000):
+        return "Performance & Mobile Speed Optimization"
+    if overall_score < 82:
+        return "Performance, Technical SEO & Architecture Optimization"
+    return "Conversion Rate & Performance Refinement"
+
+
 async def run_website_audit(
     raw_url: str,
     timeout_seconds: int = 12,
@@ -725,7 +822,7 @@ async def run_website_audit(
             category_scores={},
             page_metadata={},
             pages_crawled=0,
-            recommended_service="New Clinic Website Development",
+            recommended_service="New Website Development",
             summary=f"URL rejected by SSRF safety policy: {exc}",
             error_message=str(exc),
         )
@@ -796,7 +893,14 @@ async def run_website_audit(
 
             home_result.page_metadata["extracted_emails"] = sorted(all_emails, key=_email_rank)[:10]
 
-        psi = await fetch_pagespeed_metrics(final_url, api_key=pagespeed_api_key, strategy="mobile", timeout_seconds=45)
+        if home_result.page_metadata.get("is_placeholder"):
+            home_result.page_metadata["pagespeed"] = {
+                "status": "skipped",
+                "note": "Skipped for placeholder / coming-soon page",
+            }
+            psi = PageSpeedMetrics(status="skipped", error_message="Skipped for placeholder page")
+        else:
+            psi = await fetch_pagespeed_metrics(final_url, api_key=pagespeed_api_key, strategy="mobile", timeout_seconds=45)
         if psi.status == "completed":
             home_result.page_metadata["pagespeed"] = psi.raw_summary
             if psi.performance_score is not None:
@@ -857,18 +961,15 @@ async def run_website_audit(
         home_result.page_metadata["crawler_engine"] = crawler_engine
         if markdown_excerpt:
             home_result.page_metadata["markdown_excerpt"] = markdown_excerpt
-        if home_result.category_scores:
-            home_result.overall_score = round(
-                sum(home_result.category_scores.values()) / len(home_result.category_scores), 1
-            )
-        if not home_result.page_metadata.get("is_placeholder"):
-            home_result.recommended_service = (
-                "Website Redesign & Conversion Flow"
-                if home_result.overall_score < 65
-                else "Performance, Technical SEO & Architecture Optimization"
-                if home_result.overall_score < 82
-                else "Conversion Rate & Performance Refinement"
-            )
+        home_result.findings = _dedupe_findings(home_result.findings)
+        if home_result.category_scores and not home_result.page_metadata.get("is_placeholder"):
+            home_result.overall_score = compute_weighted_overall_score(home_result.category_scores)
+        home_result.recommended_service = pick_recommended_service(
+            home_result.overall_score,
+            is_placeholder=bool(home_result.page_metadata.get("is_placeholder")),
+            psi_performance_score=psi.performance_score if psi.status == "completed" else None,
+            psi_lcp_ms=psi.lcp_ms if psi.status == "completed" else None,
+        )
         high_count = sum(1 for f in home_result.findings if f.severity == "high")
         psi_note = f" | Lighthouse Perf {psi.performance_score}/100" if psi.status == "completed" and psi.performance_score is not None else ""
         home_result.summary = (

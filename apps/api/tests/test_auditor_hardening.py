@@ -98,3 +98,49 @@ async def test_lighthouse_seo_and_a11y_blended_and_subpage_scored():
     assert any("Low mobile Lighthouse Performance" in f.title for f in res.findings)
     assert any("Slow Largest Contentful Paint" in f.title for f in res.findings)
     assert any(f.evidence.get("scope") == "subpage HTML" for f in res.findings)
+    assert res.recommended_service == "Performance & Mobile Speed Optimization"
+
+
+def test_weighted_scoring_and_finding_grouping():
+    from integrations.crawling.auditor import (
+        AuditFindingData,
+        _dedupe_findings,
+        compute_weighted_overall_score,
+        pick_recommended_service,
+    )
+
+    scores = {
+        "technical": 90.0,
+        "seo": 88.0,
+        "mobile": 100.0,
+        "conversion": 100.0,
+        "content": 100.0,
+        "accessibility": 93.0,
+        "trust": 100.0,
+        "performance": 54.0,
+    }
+    weighted = compute_weighted_overall_score(scores)
+    # Must weigh performance meaningfully lower than naive equal average (90.6)
+    assert weighted < 86.0
+    assert pick_recommended_service(weighted, psi_performance_score=54.0, psi_lcp_ms=12976.0) == "Performance & Mobile Speed Optimization"
+
+    grouped = _dedupe_findings([
+        AuditFindingData("technical", "low", "Heavy page payload (200 KB HTML, 30 scripts)", "d", "https://a.example/", {"observed": "200 KB", "scope": "homepage HTML"}),
+        AuditFindingData("technical", "medium", "Heavy page payload (400 KB HTML, 40 scripts)", "d", "https://a.example/services", {"observed": "400 KB", "scope": "subpage HTML"}),
+        AuditFindingData("seo", "low", "Page title is long (72 chars)", "d", "https://a.example/", {"observed": "72", "scope": "homepage HTML"}),
+        AuditFindingData("seo", "low", "Page title is long (76 chars)", "d", "https://a.example/about", {"observed": "76", "scope": "subpage HTML"}),
+    ])
+    assert len(grouped) == 2
+    assert grouped[0].severity == "medium"
+    assert "+1 other page(s)" in grouped[0].evidence["observed"]
+    assert "+1 other page(s)" in grouped[1].evidence["observed"]
+
+
+async def test_pagespeed_timeout_logs_clear_error():
+    import httpx
+    from integrations.crawling.pagespeed import fetch_pagespeed_metrics
+
+    with patch("httpx.AsyncClient.get", new=AsyncMock(side_effect=httpx.ReadTimeout(""))):
+        res = await fetch_pagespeed_metrics("https://slow.example/", api_key="k", timeout_seconds=1)
+    assert res.status == "failed"
+    assert "ReadTimeout" in (res.error_message or "")

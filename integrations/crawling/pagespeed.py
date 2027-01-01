@@ -82,14 +82,24 @@ async def fetch_pagespeed_metrics(
         ("category", "seo"),
         ("category", "accessibility"),
     ]
-    try:
-        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
-            resp = await client.get(endpoint, params=params)
-            resp.raise_for_status()
-            return parse_pagespeed_response(resp.json(), strategy=strategy)
-    except Exception as exc:
-        return PageSpeedMetrics(
-            status="failed",
-            strategy=strategy,
-            error_message=str(exc),
-        )
+    last_err = ""
+    attempts = [timeout_seconds, max(timeout_seconds, 60)]
+    for attempt_idx, cur_timeout in enumerate(attempts):
+        try:
+            async with httpx.AsyncClient(timeout=cur_timeout) as client:
+                resp = await client.get(endpoint, params=params)
+                resp.raise_for_status()
+                return parse_pagespeed_response(resp.json(), strategy=strategy)
+        except httpx.TimeoutException as exc:
+            last_err = f"{type(exc).__name__} after {cur_timeout}s"
+            if attempt_idx == 0:
+                continue
+        except Exception as exc:
+            detail = str(exc).strip()
+            last_err = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+            break
+    return PageSpeedMetrics(
+        status="failed",
+        strategy=strategy,
+        error_message=last_err or "Unknown PageSpeed error",
+    )
