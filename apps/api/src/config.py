@@ -55,6 +55,7 @@ class Settings(BaseSettings):
     auto_seed: bool = True
 
     public_intake_api_key: str = ""
+    public_app_url: str = "https://admin.akainnovations.com"
     analytics_provider: str = "internal"
 
     @property

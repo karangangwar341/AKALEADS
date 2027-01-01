@@ -395,6 +395,19 @@ def redraft_approval(
         },
         openai_model=settings.openai_model,
     )
+    from database.models import Contact
+    from security.share_links import build_audit_share_url
+
+    primary_contact = db.scalars(
+        select(Contact).where(Contact.lead_id == lead.id).order_by(Contact.is_primary.desc(), Contact.verified.desc())
+    ).first()
+    recipient_name = (primary_contact.full_name if primary_contact else "") or ""
+    audit_report_url = (
+        build_audit_share_url(latest_audit.id, ttl_days=60)
+        if latest_audit and latest_audit.status == "completed"
+        else ""
+    )
+
     res = gw.draft_outreach(
         business_name=lead.business_name,
         specialty=lead.specialty,
@@ -410,6 +423,8 @@ def redraft_approval(
         sender_name=ws_cfg.get("sender_name", ""),
         email_signature=ws_cfg.get("email_signature", ""),
         booking_url=ws_cfg.get("booking_url", ""),
+        recipient_name=recipient_name,
+        audit_report_url=audit_report_url,
     )
     draft = res.structured or generate_outreach_draft(
         business_name=lead.business_name,
@@ -425,6 +440,8 @@ def redraft_approval(
         sender_name=ws_cfg.get("sender_name", ""),
         email_signature=ws_cfg.get("email_signature", ""),
         booking_url=ws_cfg.get("booking_url", ""),
+        recipient_name=recipient_name,
+        audit_report_url=audit_report_url,
     )
 
     appr.subject = draft["email_subject"].strip()

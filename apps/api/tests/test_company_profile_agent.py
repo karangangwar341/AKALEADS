@@ -154,5 +154,37 @@ def test_company_profile_api_and_approval_redraft_uses_profile_and_findings():
         assert rd.status_code == 200, rd.text
         data = rd.json()["data"]
         assert "CampusOS" in data["body"] or "CampusOS" in data["matched_offering"]
+        assert "/r/" in data["body"]
+        assert "[Your Name]" not in data["body"]
+        assert "[Your Position]" not in data["body"]
+        assert "[Recipient" not in data["body"]
+        assert "DemoTech Labs" in data["body"]
         assert "unsubscribe" in data["body"].lower()
         assert data["content_hash"] != "oldhash"
+
+
+def test_sanitize_outreach_body_strips_all_placeholders_and_keeps_company_only():
+    from ai.services.personalization import sanitize_outreach_body
+
+    dirty = (
+        "Dear [Recipient's Name],\n\n"
+        "I hope this message finds you well. We reviewed your site.\n\n"
+        "Best regards,\n\n"
+        "[Your Name]\n"
+        "[Your Position]\n"
+        "AKA Innovations\n"
+        "[Your Contact Information]\n"
+    )
+    cleaned = sanitize_outreach_body(
+        dirty,
+        business_name="Dr Asma Skin Clinic",
+        company_name="AKA Innovations",
+        company_url="https://www.akainnovations.com",
+        audit_report_url="https://admin.akainnovations.com/r/sampletoken123",
+    )
+    assert cleaned.startswith("Hello Team Dr Asma Skin Clinic,")
+    assert "[" not in cleaned and "]" not in cleaned
+    assert "hope this message finds you well" not in cleaned.lower()
+    assert "https://admin.akainnovations.com/r/sampletoken123" in cleaned
+    assert "Best regards,\nAKA Innovations\nhttps://www.akainnovations.com" in cleaned
+    assert "unsubscribe" in cleaned.lower()

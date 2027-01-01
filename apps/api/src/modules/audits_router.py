@@ -33,41 +33,7 @@ class RunAuditRequest(BaseModel):
     force_browser: bool = False
 
 
-def _audit_share_key() -> bytes:
-    settings = get_settings()
-    return hmac.new(settings.secret_key.encode("utf-8"), b"audit-share-v1", hashlib.sha256).digest()
-
-
-def _sign_audit_share_token(audit_id: UUID, ttl_days: int = 30) -> tuple[str, datetime]:
-    exp = datetime.now(timezone.utc) + timedelta(days=ttl_days)
-    exp_ts = int(exp.timestamp())
-    msg = f"{audit_id}.{exp_ts}".encode("utf-8")
-    sig = hmac.new(_audit_share_key(), msg, hashlib.sha256).hexdigest()[:32]
-    raw = f"{audit_id}.{exp_ts}.{sig}".encode("utf-8")
-    token = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-    return token, exp
-
-
-def _verify_audit_share_token(token: str) -> UUID:
-    try:
-        padded = token + "=" * (-len(token) % 4)
-        decoded = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
-        parts = decoded.split(".")
-        if len(parts) != 3:
-            raise ValueError("Invalid token shape")
-        audit_id_str, exp_str, sig = parts
-        exp_ts = int(exp_str)
-        if datetime.now(timezone.utc).timestamp() > exp_ts:
-            raise UnauthorizedError("Share link has expired")
-        msg = f"{audit_id_str}.{exp_str}".encode("utf-8")
-        expected = hmac.new(_audit_share_key(), msg, hashlib.sha256).hexdigest()[:32]
-        if not hmac.compare_digest(expected, sig):
-            raise UnauthorizedError("Invalid share link signature")
-        return UUID(audit_id_str)
-    except UnauthorizedError:
-        raise
-    except Exception as exc:
-        raise UnauthorizedError("Invalid share link token") from exc
+from security.share_links import sign_audit_share_token as _sign_audit_share_token, verify_audit_share_token as _verify_audit_share_token
 
 
 _PUBLIC_PSI_ALLOWLIST = (

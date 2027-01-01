@@ -515,6 +515,19 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
         campaign_context = f"{camp.name}: {camp.description}".strip(": ") if camp else ""
         camp_offering = (camp.service_offering if camp else "") or service_offering
 
+        from database.models import Contact
+        from security.share_links import build_audit_share_url
+
+        primary_contact = db.scalars(
+            select(Contact).where(Contact.lead_id == lead.id).order_by(Contact.is_primary.desc(), Contact.verified.desc())
+        ).first()
+        recipient_name = (primary_contact.full_name if primary_contact else "") or ""
+        audit_report_url = (
+            build_audit_share_url(latest_audit.id, ttl_days=60)
+            if latest_audit and latest_audit.status == "completed"
+            else ""
+        )
+
         matched_offering = match_best_offering(
             company_profile,
             business_name=lead.business_name,
@@ -540,6 +553,8 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
                 sender_name=ws_cfg.get("sender_name", ""),
                 email_signature=ws_cfg.get("email_signature", ""),
                 booking_url=ws_cfg.get("booking_url", ""),
+                recipient_name=recipient_name,
+                audit_report_url=audit_report_url,
             )
             draft = draft_res.structured or generate_outreach_draft(
                 business_name=lead.business_name,
@@ -555,6 +570,8 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
                 sender_name=ws_cfg.get("sender_name", ""),
                 email_signature=ws_cfg.get("email_signature", ""),
                 booking_url=ws_cfg.get("booking_url", ""),
+                recipient_name=recipient_name,
+                audit_report_url=audit_report_url,
             )
             dtok = draft_res.prompt_tokens + draft_res.completion_tokens
             total_tokens += dtok
@@ -602,6 +619,8 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
                 sender_name=ws_cfg.get("sender_name", ""),
                 email_signature=ws_cfg.get("email_signature", ""),
                 booking_url=ws_cfg.get("booking_url", ""),
+                recipient_name=recipient_name,
+                audit_report_url=audit_report_url,
             )
             _record_step(
                 db,
