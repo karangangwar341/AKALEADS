@@ -5,17 +5,17 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import InvalidTokenError
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from config import get_settings
-from core.exceptions import UnauthorizedError
+from core.exceptions import PolicyViolationError, UnauthorizedError
 from core.responses import success_response
 from database.models import AuditLog, User, UserSession
 from database.session import get_db
 from dependencies import extract_auth_token, get_current_user, require_roles
-from security.auth import create_access_token, decode_access_token, verify_password
+from security.auth import create_access_token, decode_access_token, hash_password, verify_password
 
 router = APIRouter(tags=["auth"])
 _opt_bearer = HTTPBearer(auto_error=False)
@@ -37,12 +37,14 @@ def login(payload: LoginRequest, response: Response, db: Session = Depends(get_d
     db.commit()
     settings = get_settings()
     secure_cookie = settings.auth_cookie_secure if settings.auth_cookie_secure is not None else settings.is_production
+    cookie_domain = settings.auth_cookie_domain.strip() or None
     response.set_cookie(
         key=settings.auth_cookie_name,
         value=token,
         httponly=True,
         samesite="lax",
         secure=secure_cookie,
+        domain=cookie_domain,
         max_age=settings.access_token_expire_minutes * 60,
         path="/",
     )
@@ -81,8 +83,62 @@ def logout(
         except InvalidTokenError:
             pass
     settings = get_settings()
-    response.delete_cookie(key=settings.auth_cookie_name, path="/")
+    response.delete_cookie(
+        key=settings.auth_cookie_name,
+        domain=settings.auth_cookie_domain.strip() or None,
+        path="/",
+    )
     return success_response({"logged_out": True, "session_revoked": revoked})
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=12, max_length=128)
+
+
+@router.post("/auth/change-password")
+def change_password(
+    payload: ChangePasswordRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Rotate the authenticated user's password and revoke all active sessions (issues a fresh session cookie)."""
+    if not verify_password(payload.current_password, user.hashed_password):
+        raise UnauthorizedError("Current password is incorrect")
+    if payload.new_password == payload.current_password:
+        raise PolicyViolationError("New password must differ from your current password")
+    if payload.new_password == "AdminChangeMe123!":
+        raise PolicyViolationError("Choose a unique password — default seed password is not allowed")
+
+    user.hashed_password = hash_password(payload.new_password)
+    now = datetime.now(timezone.utc)
+    active_sessions = db.scalars(
+        select(UserSession).where(UserSession.user_id == user.id, UserSession.revoked.is_(False))
+    ).all()
+    for s in active_sessions:
+        s.revoked = True
+        s.revoked_at = now
+
+    new_token, new_jti, expires_at = create_access_token(subject=str(user.id), role=user.role, email=user.email)
+    db.add(UserSession(user_id=user.id, jti=new_jti, expires_at=expires_at))
+    db.add(AuditLog(actor_email=user.email, action="auth.password_changed", resource_type="user", resource_id=str(user.id), details={"revoked_sessions": len(active_sessions)}))
+    db.commit()
+
+    settings = get_settings()
+    secure_cookie = settings.auth_cookie_secure if settings.auth_cookie_secure is not None else settings.is_production
+    response.set_cookie(
+        key=settings.auth_cookie_name,
+        value=new_token,
+        httponly=True,
+        samesite="lax",
+        secure=secure_cookie,
+        domain=settings.auth_cookie_domain.strip() or None,
+        max_age=settings.access_token_expire_minutes * 60,
+        path="/",
+    )
+    return success_response({"password_updated": True, "revoked_sessions": len(active_sessions)})
 
 
 @router.get("/users/me")

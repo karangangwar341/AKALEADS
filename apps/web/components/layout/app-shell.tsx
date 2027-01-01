@@ -29,7 +29,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { clearAuth, getStoredUser, getToken, type AuthUser } from "@/lib/api";
+import { apiFetch, clearAuth, getStoredUser, type AuthUser } from "@/lib/api";
 
 const NAV_GROUPS = [
   {
@@ -73,12 +73,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [theme, setTheme] = useState<"light" | "dark">("light");
 
   useEffect(() => {
-    const token = getToken();
-    if (!token) {
-      router.replace("/login");
-      return;
-    }
-    setUser(getStoredUser());
+    let active = true;
+    const cached = getStoredUser();
+    if (cached) setUser(cached);
+    apiFetch<AuthUser>("/users/me")
+      .then((me) => {
+        if (!active) return;
+        setUser(me);
+        setReady(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        clearAuth();
+        router.replace("/login");
+      });
     const savedTheme = localStorage.getItem("theme");
     const systemPrefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
     if (savedTheme === "dark" || (!savedTheme && systemPrefersDark)) {
@@ -88,7 +96,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       setTheme("light");
       document.documentElement.classList.remove("dark-theme");
     }
-    setReady(true);
+    return () => {
+      active = false;
+    };
   }, [router]);
 
   const toggleTheme = () => {
@@ -103,7 +113,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    await apiFetch("/auth/logout", { method: "POST" }).catch(() => {});
     clearAuth();
     router.replace("/login");
   };

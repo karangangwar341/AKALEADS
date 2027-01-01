@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60 * 12
     auth_cookie_name: str = "aka_access_token"
     auth_cookie_secure: bool | None = None
+    auth_cookie_domain: str = ""
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
     database_url: str = "sqlite:///./aka_growth_engine.db"

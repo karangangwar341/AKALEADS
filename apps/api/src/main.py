@@ -64,10 +64,15 @@ app.add_middleware(
 async def add_request_id(request: Request, call_next):
     req_id = request.headers.get("X-Request-ID") or str(uuid4())
     request.state.request_id = req_id
-    client_ip = request.client.host if request.client else "unknown"
+    raw_xff = request.headers.get("X-Forwarded-For", "")
+    client_ip = (
+        raw_xff.split(",")[0].strip()
+        if raw_xff
+        else (request.client.host if request.client else "unknown")
+    )
     path = request.url.path
     if path.endswith("/auth/login"):
-        limit, bucket = 30, "login"
+        limit, bucket = 8, "login"
     elif path.endswith("/public/inquiries"):
         limit, bucket = 15, "intake"
     elif path.endswith("/public/track"):
@@ -88,6 +93,7 @@ async def add_request_id(request: Request, call_next):
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     if path.startswith(f"{settings.api_prefix}/auth"):
         response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
     return response
 
 

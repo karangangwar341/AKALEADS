@@ -10,8 +10,13 @@ export interface AuthUser {
   role: string;
 }
 
+function isCookieOnlyProd(): boolean {
+  if (typeof window === "undefined") return false;
+  return window.location.hostname.endsWith("akainnovations.com");
+}
+
 export function getToken(): string | null {
-  if (typeof window === "undefined") return null;
+  if (typeof window === "undefined" || isCookieOnlyProd()) return null;
   return window.localStorage.getItem(TOKEN_KEY);
 }
 
@@ -28,7 +33,13 @@ export function getStoredUser(): AuthUser | null {
 
 export function setAuth(token: string, user: AuthUser): void {
   if (typeof window === "undefined") return;
-  window.localStorage.setItem(TOKEN_KEY, token);
+  // On akainnovations.com, rely exclusively on the httpOnly; Secure; SameSite=Lax cookie
+  // (never store the raw JWT in localStorage where XSS could read it).
+  if (isCookieOnlyProd()) {
+    window.localStorage.removeItem(TOKEN_KEY);
+  } else {
+    window.localStorage.setItem(TOKEN_KEY, token);
+  }
   window.localStorage.setItem(USER_KEY, JSON.stringify(user));
 }
 

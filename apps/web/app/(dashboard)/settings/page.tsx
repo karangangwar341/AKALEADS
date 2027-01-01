@@ -10,6 +10,29 @@ export default function SettingsPage() {
   const [showAll, setShowAll] = useState(false);
   const [newEmail, setNewEmail] = useState("");
   const [msg, setMsg] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [pwMsg, setPwMsg] = useState("");
+  const [pwBusy, setPwBusy] = useState(false);
+
+  const changePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwMsg("");
+    setPwBusy(true);
+    try {
+      const res = await apiFetch<any>("/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+      });
+      setCurrentPassword("");
+      setNewPassword("");
+      setPwMsg(`Password updated securely. Revoked ${res.revoked_sessions} previous session(s).`);
+    } catch (err: any) {
+      setPwMsg(err.message);
+    } finally {
+      setPwBusy(false);
+    }
+  };
 
   const load = (includeAll = showAll) =>
     Promise.all([
@@ -91,6 +114,44 @@ export default function SettingsPage() {
             ))}
           </tbody>
         </table>
+      </div>
+
+      <div className="card p-4 mt-5">
+        <h2 className="text-sm font-semibold text-slate-900 mb-1">Account Security — Change Password</h2>
+        <p className="text-xs text-slate-500 mb-3">
+          Minimum 12 characters. Changing your password immediately revokes all other active sessions.
+        </p>
+        <form onSubmit={changePassword} className="grid grid-cols-1 md:grid-cols-3 gap-2.5 items-end">
+          <div>
+            <label className="label" htmlFor="cur-pw">Current password</label>
+            <input
+              id="cur-pw"
+              type="password"
+              autoComplete="current-password"
+              className="input text-xs py-1.5"
+              required
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className="label" htmlFor="new-pw">New password (12+ chars)</label>
+            <input
+              id="new-pw"
+              type="password"
+              autoComplete="new-password"
+              minLength={12}
+              className="input text-xs py-1.5"
+              required
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+            />
+          </div>
+          <button type="submit" disabled={pwBusy} className="btn-primary text-xs py-2">
+            {pwBusy ? "Updating..." : "Update Password"}
+          </button>
+        </form>
+        {pwMsg && <div className="mt-2.5 text-xs font-medium text-brand-800">{pwMsg}</div>}
       </div>
     </div>
   );

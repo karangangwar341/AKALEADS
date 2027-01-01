@@ -26,8 +26,8 @@ const FEATURES = [
 
 export default function LoginPage() {
   const router = useRouter();
-  const [email, setEmail] = useState("admin@akainnovations.in");
-  const [password, setPassword] = useState("AdminChangeMe123!");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -131,7 +131,8 @@ export default function LoginPage() {
                 <input
                   id="email"
                   type="email"
-                  placeholder="admin@akainnovations.in"
+                  autoComplete="email"
+                  placeholder="you@akainnovations.com"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="input h-12 bg-slate-50/70 focus:bg-card"
@@ -147,6 +148,7 @@ export default function LoginPage() {
                   <input
                     id="password"
                     type={showPassword ? "text" : "password"}
+                    autoComplete="current-password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     className="input h-12 pr-11 bg-slate-50/70 focus:bg-card"
@@ -189,13 +191,9 @@ export default function LoginPage() {
               </button>
             </form>
 
-            <div className="mt-6 pt-5 border-t border-border text-center text-[11px] text-muted space-y-1">
-              <p className="font-bold uppercase tracking-widest text-[10px] text-muted/70">
-                Local Seed Account
-              </p>
-              <p className="font-mono text-foreground/80">
-                admin@akainnovations.in / AdminChangeMe123!
-              </p>
+            <div className="mt-6 pt-5 border-t border-border text-center text-[11px] text-muted flex items-center justify-center gap-1.5">
+              <Shield className="w-3.5 h-3.5 text-primary shrink-0" />
+              <span>Protected by httpOnly session cookies & server-side revocation</span>
             </div>
           </div>
         </div>
