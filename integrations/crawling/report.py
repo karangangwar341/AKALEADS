@@ -9,7 +9,7 @@ def render_audit_html_report(audit: dict[str, Any]) -> str:
     Render a clean, self-contained printable HTML audit report.
     All crawled/untrusted strings are HTML-escaped to prevent XSS.
     """
-    biz = escape(str(audit.get("business_name") or "Healthcare Clinic"))
+    biz = escape(str(audit.get("business_name") or "Business"))
     target_url = escape(str(audit.get("target_url") or ""))
     status = escape(str(audit.get("status") or "unknown").upper())
     score = audit.get("overall_score")
@@ -31,11 +31,11 @@ def render_audit_html_report(audit: dict[str, Any]) -> str:
     psi_html = ""
     if ps.get("lcp_ms") is not None or ps.get("performance_score") is not None:
         psi_html = (
-            '<section><h2>Core Web Vitals (Mobile)</h2><div class="grid4">'
+            '<section><h2>Core Web Vitals (Mobile — Google Lighthouse)</h2><div class="grid4">'
             f'<div class="kpi"><small>Performance</small><strong>{escape(str(ps.get("performance_score", "—")))}</strong></div>'
+            f'<div class="kpi"><small>SEO / A11y</small><strong>{escape(str(ps.get("seo_score", "—")))} / {escape(str(ps.get("accessibility_score", "—")))}</strong></div>'
             f'<div class="kpi"><small>LCP (ms)</small><strong>{escape(str(ps.get("lcp_ms", "—")))}</strong></div>'
-            f'<div class="kpi"><small>CLS</small><strong>{escape(str(ps.get("cls", "—")))}</strong></div>'
-            f'<div class="kpi"><small>INP (ms)</small><strong>{escape(str(ps.get("inp_ms", "—")))}</strong></div>'
+            f'<div class="kpi"><small>CLS / INP</small><strong>{escape(str(ps.get("cls", "—")))} / {escape(str(ps.get("inp_ms", "—")))}ms</strong></div>'
             '</div></section>'
         )
 

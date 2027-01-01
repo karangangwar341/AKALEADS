@@ -49,6 +49,8 @@ def parse_pagespeed_response(data: dict[str, Any], strategy: str = "mobile") -> 
         inp_ms=inp,
         raw_summary={
             "performance_score": _cat_score("performance"),
+            "seo_score": _cat_score("seo"),
+            "accessibility_score": _cat_score("accessibility"),
             "lcp_ms": lcp,
             "cls": cls,
             "inp_ms": inp,

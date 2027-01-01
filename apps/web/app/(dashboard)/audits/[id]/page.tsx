@@ -97,9 +97,11 @@ export default function AuditDetailPage() {
 
       {(psi.lcp_ms != null || psi.performance_score != null) && (
         <div className="card p-4 mb-5">
-          <h2 className="text-sm font-semibold text-slate-900 mb-3">Core Web Vitals (Mobile PageSpeed Insights)</h2>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+          <h2 className="text-sm font-semibold text-slate-900 mb-3">Core Web Vitals (Mobile Google Lighthouse)</h2>
+          <div className="grid grid-cols-2 md:grid-cols-6 gap-3 text-sm">
             <div><div className="text-xs text-slate-500">Performance</div><div className="font-semibold tabular-nums">{psi.performance_score ?? "—"}</div></div>
+            <div><div className="text-xs text-slate-500">Lighthouse SEO</div><div className="font-semibold tabular-nums">{psi.seo_score ?? "—"}</div></div>
+            <div><div className="text-xs text-slate-500">Lighthouse A11y</div><div className="font-semibold tabular-nums">{psi.accessibility_score ?? "—"}</div></div>
             <div><div className="text-xs text-slate-500">LCP (ms)</div><div className="font-semibold tabular-nums">{psi.lcp_ms ?? "—"}</div></div>
             <div><div className="text-xs text-slate-500">CLS</div><div className="font-semibold tabular-nums">{psi.cls ?? "—"}</div></div>
             <div><div className="text-xs text-slate-500">INP (ms)</div><div className="font-semibold tabular-nums">{psi.inp_ms ?? "—"}</div></div>

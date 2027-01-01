@@ -77,13 +77,80 @@ HIGH_VALUE_KEYWORDS = (
     "specialt",
     "department",
     "procedure",
+    "program",
+    "course",
+    "admission",
+    "menu",
+    "product",
+    "pricing",
     "appointment",
     "book",
+    "enquir",
+    "inquir",
     "contact",
     "about",
     "doctor",
     "team",
+    "faculty",
 )
+
+_BOT_CHALLENGE_TITLE_MARKERS = (
+    "just a moment",
+    "checking your browser",
+    "attention required",
+    "access denied",
+    "403 forbidden",
+    "verify you are human",
+    "one more step",
+    "security check",
+    "ddos protection",
+    "bot verification",
+)
+
+_BOT_CHALLENGE_BODY_MARKERS = (
+    "cf-browser-verification",
+    "cf-challenge",
+    "__cf_chl_",
+    "checking your browser before accessing",
+    "enable javascript and cookies to continue",
+    "ki-cf-botcl",
+    "managed challenge",
+    "hcdn-challenge",
+    "verify you are human",
+)
+
+
+def _detect_bot_challenge(http_status: int | None, html: str, soup: BeautifulSoup | None = None) -> str | None:
+    """Detect Cloudflare/Hostinger/WAF bot-challenge pages so we never grade them as real websites."""
+    parsed = soup or BeautifulSoup(html, "html.parser")
+    title = (parsed.title.get_text(" ", strip=True) if parsed.title else "").lower()
+    lower_html = (html or "").lower()
+    if any(m in title for m in _BOT_CHALLENGE_TITLE_MARKERS):
+        return f"Bot protection / WAF challenge page detected (title: '{title[:60]}')"
+    if http_status in {403, 429, 503} and len(parsed.get_text(" ", strip=True)) < 1200:
+        if any(m in lower_html for m in _BOT_CHALLENGE_BODY_MARKERS) or "cloudflare" in lower_html or "forbidden" in title:
+            return f"Bot protection / HTTP {http_status} block page detected"
+    if len(parsed.get_text(" ", strip=True)) < 900 and any(m in lower_html for m in ("__cf_chl_", "cf-browser-verification", "checking your browser before accessing")):
+        return "Browser verification challenge page detected"
+    return None
+
+
+def _detect_placeholder_site(html: str, soup: BeautifulSoup | None = None) -> str | None:
+    """Detect GoDaddy/Starfield/Namecheap 'Launching Soon' or parked placeholder websites."""
+    parsed = soup or BeautifulSoup(html, "html.parser")
+    for tag in parsed(["script", "style", "noscript", "svg"]):
+        tag.decompose()
+    visible = parsed.get_text(" ", strip=True).lower()
+    headings = " ".join(h.get_text(" ", strip=True).lower() for h in parsed.find_all(["h1", "h2"]))
+    lower_html = (html or "").lower()
+
+    if len(visible) < 1600:
+        for marker in ("launching soon", "coming soon", "under construction", "domain is for sale", "buy this domain", "parked free", "this domain is parked", "welcome to nginx", "apache2 ubuntu default page"):
+            if marker in headings or marker in visible:
+                return f"Placeholder / '{marker}' page detected ({len(visible)} chars visible text)"
+    if len(visible) < 900 and ("starfield technologies" in lower_html or "godaddy" in lower_html):
+        return f"Registrar placeholder / parking page detected ({len(visible)} chars visible text)"
+    return None
 
 
 @dataclass
@@ -158,11 +225,41 @@ def select_priority_internal_links(base_url: str, html: str, max_extra: int = 3)
     return [url for url, _ in ranked[:max_extra]]
 
 
-def analyze_html_document(url: str, html: str, http_status: int, has_ssl: bool) -> WebsiteAuditResult:
-    """Deterministic, evidence-backed analyzer for a single crawled HTML page."""
+def analyze_html_document(url: str, html: str, http_status: int, has_ssl: bool, *, is_subpage: bool = False) -> WebsiteAuditResult:
+    """Deterministic, evidence-backed analyzer for a single crawled HTML page (industry-agnostic)."""
     soup = BeautifulSoup(html, "html.parser")
     findings: list[AuditFindingData] = []
     parsed_host = (urlparse(url).hostname or "").lower()
+    scope_label = "subpage HTML" if is_subpage else "homepage HTML"
+
+    # 1) Stop immediately if the response is a WAF / bot-protection challenge page
+    bot_reason = _detect_bot_challenge(http_status, html, soup)
+    if bot_reason:
+        return WebsiteAuditResult(
+            target_url=url,
+            final_url=url,
+            status="blocked",
+            http_status=http_status,
+            has_ssl=has_ssl,
+            overall_score=0.0,
+            category_scores={},
+            page_metadata={"blocked_reason": bot_reason, "http_status": http_status},
+            pages_crawled=1,
+            recommended_service="Manual Review Required (Site Protected by Bot Filter)",
+            summary=f"Audit paused for {url}: {bot_reason}. Do not cite automated findings until manually verified.",
+            findings=[
+                AuditFindingData(
+                    category="technical",
+                    severity="info",
+                    title="Site blocked automated crawler (bot/WAF challenge)",
+                    description="The site returned a firewall or browser verification page, so automated SEO/UX scoring was skipped to avoid false findings.",
+                    page_url=url,
+                    evidence={"observed": bot_reason, "source": "HTTP response", "scope": scope_label},
+                    confidence=0.98,
+                )
+            ],
+            error_message=bot_reason,
+        )
 
     title_tag = soup.find("title")
     title_text = title_tag.get_text(strip=True) if title_tag else ""
@@ -175,15 +272,79 @@ def analyze_html_document(url: str, html: str, http_status: int, has_ssl: bool) 
             "rel": lambda v: v and "canonical" in [x.lower() for x in (v if isinstance(v, list) else [v])]
         },
     )
-    h1_tags = [h.get_text(strip=True) for h in soup.find_all("h1") if h.get_text(strip=True)]
+    og_title = soup.find("meta", attrs={"property": lambda v: v and v.lower() == "og:title"})
+    og_image = soup.find("meta", attrs={"property": lambda v: v and v.lower() == "og:image"})
+    has_schema_org = "application/ld+json" in html.lower() or "schema.org" in html.lower()
+    script_count = len(soup.find_all("script"))
+    html_kb = round(len(html.encode("utf-8", errors="ignore")) / 1024.0, 1)
+
+    h1_tags = [h.get_text(" ", strip=True) for h in soup.find_all("h1") if h.get_text(" ", strip=True)]
     images = soup.find_all("img")
     missing_alt = sum(1 for img in images if not (img.get("alt") or "").strip())
+
+    # 2) Detect parked / "Launching Soon" placeholder sites before normal scoring
+    placeholder_reason = _detect_placeholder_site(html, BeautifulSoup(html, "html.parser")) if not is_subpage else None
+    if placeholder_reason:
+        return WebsiteAuditResult(
+            target_url=url,
+            final_url=url,
+            status="completed",
+            http_status=http_status,
+            has_ssl=has_ssl,
+            overall_score=20.0,
+            category_scores={
+                "technical": 60.0 if has_ssl else 20.0,
+                "seo": 15.0,
+                "mobile": 50.0 if viewport_tag else 10.0,
+                "conversion": 0.0,
+                "content": 0.0,
+                "accessibility": 40.0,
+                "trust": 10.0,
+            },
+            page_metadata={
+                "title": title_text,
+                "meta_description": meta_desc,
+                "has_viewport": bool(viewport_tag),
+                "has_canonical": bool(canonical_tag),
+                "h1_count": len(h1_tags),
+                "html_kb": html_kb,
+                "script_count": script_count,
+                "is_placeholder": True,
+                "placeholder_reason": placeholder_reason,
+                "extracted_emails": extract_contact_emails(html, soup),
+            },
+            pages_crawled=1,
+            recommended_service="New Website Design & Launch",
+            summary=f"Audited {url}: {placeholder_reason}. High-priority lead for a complete website launch.",
+            findings=[
+                AuditFindingData(
+                    category="content",
+                    severity="high",
+                    title="Website appears to be a placeholder / coming-soon page",
+                    description="Visitors landing on this domain do not see real services, offerings, pricing, or enquiry options yet.",
+                    page_url=url,
+                    evidence={"observed": placeholder_reason, "source": scope_label, "scope": scope_label},
+                    confidence=0.96,
+                ),
+                AuditFindingData(
+                    category="conversion",
+                    severity="high",
+                    title="No live enquiry or contact journey on domain",
+                    description="The placeholder page provides no clear way for prospective customers to enquire, book, or reach the business.",
+                    page_url=url,
+                    evidence={"observed": "Placeholder page detected with minimal content", "source": scope_label, "scope": scope_label},
+                    confidence=0.95,
+                ),
+            ],
+        )
 
     links = soup.find_all("a", href=True)
     internal_links: list[str] = []
     nav_texts: list[str] = []
+    href_lowers: list[str] = []
     for a in links:
         href = a["href"].strip()
+        href_lowers.append(href.lower())
         txt = a.get_text(" ", strip=True).lower()
         nav_texts.append(txt)
         full = urljoin(url, href)
@@ -191,20 +352,32 @@ def analyze_html_document(url: str, html: str, http_status: int, has_ssl: bool) 
             internal_links.append(full)
 
     body_text = soup.get_text(" ", strip=True).lower()
-    has_appointment_journey = any(
-        kw in t for t in nav_texts for kw in ("appointment", "book", "consult", "schedule", "enquiry", "inquiry")
+    has_whatsapp = any(("wa.me/" in h or "api.whatsapp.com" in h) for h in href_lowers)
+    has_cta_journey = (
+        any(
+            kw in t
+            for t in nav_texts
+            for kw in ("appointment", "book", "consult", "schedule", "enquiry", "inquiry", "admission", "quote", "demo", "order", "reserve", "get started")
+        )
+        or has_whatsapp
     )
     has_contact_link = (
-        any(kw in t for t in nav_texts for kw in ("contact", "call", "reach")) or "tel:" in html.lower()
+        any(kw in t for t in nav_texts for kw in ("contact", "call", "reach", "locate", "visit"))
+        or "tel:" in html.lower()
+        or "mailto:" in html.lower()
+        or has_whatsapp
     )
     has_service_pages = any(
         kw in lnk.lower()
         for lnk in internal_links
-        for kw in ("service", "treatment", "specialt", "department", "procedure")
+        for kw in ("service", "treatment", "specialt", "department", "procedure", "program", "course", "product", "solution", "menu", "admission", "pricing")
     )
-    has_trust_signals = any(
-        kw in body_text for kw in ("mbbs", "md", "ms", "experience", "qualified", "dr.", "board", "hospital", "clinic")
+    trust_markers = (
+        "mbbs", "md,", "ms,", "dnb", "bds", "mds", "years of experience", "established",
+        "since 19", "since 20", "iso ", "nabh", "cbse", "icse", "accredited", "certified",
+        "privacy policy", "terms of service", "testimonials", "reviews", "gst", "license", "licensed",
     )
+    has_trust_signals = sum(1 for kw in trust_markers if kw in body_text) >= 1 or has_schema_org
 
     scores = {
         "technical": 100.0,
@@ -223,9 +396,9 @@ def analyze_html_document(url: str, html: str, http_status: int, has_ssl: bool) 
                 category="technical",
                 severity="high",
                 title="Website does not enforce HTTPS/SSL",
-                description="Serving a healthcare clinic site over plain HTTP triggers browser warnings and reduces visitor trust.",
+                description="Serving the site over plain HTTP triggers browser security warnings and reduces visitor trust.",
                 page_url=url,
-                evidence={"observed": f"Final URL scheme is not https ({url})", "source": "HTTP response"},
+                evidence={"observed": f"Final URL scheme is not https ({url})", "source": "HTTP response", "scope": scope_label},
                 confidence=0.99,
             )
         )
@@ -236,10 +409,24 @@ def analyze_html_document(url: str, html: str, http_status: int, has_ssl: bool) 
                 category="technical",
                 severity="high",
                 title=f"Page returned HTTP {http_status}",
-                description="Prospective patients cannot reliably access this page.",
+                description="Prospective customers cannot reliably access this page.",
                 page_url=url,
-                evidence={"observed": f"HTTP status {http_status}", "source": "HTTP response"},
+                evidence={"observed": f"HTTP status {http_status}", "source": "HTTP response", "scope": scope_label},
                 confidence=0.99,
+            )
+        )
+    if html_kb >= 350 or script_count >= 25:
+        bloat_pen = 20 if (html_kb >= 600 or script_count >= 35) else 10
+        scores["technical"] -= bloat_pen
+        findings.append(
+            AuditFindingData(
+                category="technical",
+                severity="medium" if bloat_pen >= 20 else "low",
+                title=f"Heavy page payload ({html_kb} KB HTML, {script_count} scripts)",
+                description="Large HTML documents and excessive script tags slow down initial page load on mobile connections.",
+                page_url=url,
+                evidence={"observed": f"{html_kb} KB raw HTML, {script_count} <script> tags", "source": scope_label, "scope": scope_label},
+                confidence=0.95,
             )
         )
 
@@ -250,9 +437,9 @@ def analyze_html_document(url: str, html: str, http_status: int, has_ssl: bool) 
                 category="mobile",
                 severity="high",
                 title="Missing mobile viewport meta tag",
-                description="The page may not scale properly on smartphones, where most patients search for local doctors.",
+                description="The page may not scale properly on smartphones, where most local customers browse.",
                 page_url=url,
-                evidence={"observed": 'No <meta name="viewport"> found in HTML head', "source": "page HTML"},
+                evidence={"observed": 'No <meta name="viewport"> found in HTML head', "source": scope_label, "scope": scope_label},
                 confidence=0.97,
             )
         )
@@ -264,10 +451,23 @@ def analyze_html_document(url: str, html: str, http_status: int, has_ssl: bool) 
                 category="seo",
                 severity="medium",
                 title="Missing or overly short page title",
-                description="The HTML <title> tag is missing or lacks descriptive specialty and location terms.",
+                description="The HTML <title> tag is missing or lacks descriptive category and location terms.",
                 page_url=url,
-                evidence={"observed": f"title='{title_text}'", "source": "page HTML"},
+                evidence={"observed": f"title='{title_text}'", "source": scope_label, "scope": scope_label},
                 confidence=0.95,
+            )
+        )
+    elif len(title_text) > 70:
+        scores["seo"] -= 5
+        findings.append(
+            AuditFindingData(
+                category="seo",
+                severity="low",
+                title=f"Page title is long ({len(title_text)} chars)",
+                description="Search engines typically truncate titles longer than ~60–65 characters.",
+                page_url=url,
+                evidence={"observed": f"title='{title_text[:90]}' ({len(title_text)} chars)", "source": scope_label, "scope": scope_label},
+                confidence=0.90,
             )
         )
     if not meta_desc:
@@ -277,9 +477,9 @@ def analyze_html_document(url: str, html: str, http_status: int, has_ssl: bool) 
                 category="seo",
                 severity="medium",
                 title="Missing meta description",
-                description="Adding a concise meta description helps prospective patients understand services in search snippets.",
+                description="Adding a concise meta description helps prospective customers understand offerings in search snippets.",
                 page_url=url,
-                evidence={"observed": 'No <meta name="description"> tag detected', "source": "page HTML"},
+                evidence={"observed": 'No <meta name="description"> tag detected', "source": scope_label, "scope": scope_label},
                 confidence=0.95,
             )
         )
@@ -292,94 +492,134 @@ def analyze_html_document(url: str, html: str, http_status: int, has_ssl: bool) 
                 title="Canonical link tag not present",
                 description="A canonical tag helps prevent duplicate URL indexing across www/non-www or parameter variants.",
                 page_url=url,
-                evidence={"observed": 'No <link rel="canonical"> found', "source": "page HTML"},
+                evidence={"observed": 'No <link rel="canonical"> found', "source": scope_label, "scope": scope_label},
                 confidence=0.90,
             )
         )
     if len(h1_tags) == 0:
-        scores["seo"] -= 15
+        scores["seo"] -= 20
         findings.append(
             AuditFindingData(
                 category="seo",
                 severity="medium",
                 title="No primary H1 heading found",
-                description="A clear H1 heading communicates the doctor's specialty and primary value proposition immediately.",
+                description="A clear H1 heading communicates the business's main offering and value proposition immediately.",
                 page_url=url,
-                evidence={"observed": "0 <h1> elements found on page", "source": "page HTML"},
+                evidence={"observed": "0 <h1> elements found on page", "source": scope_label, "scope": scope_label},
                 confidence=0.95,
             )
         )
+    elif len(h1_tags) > 1:
+        scores["seo"] -= 5
+        findings.append(
+            AuditFindingData(
+                category="seo",
+                severity="low",
+                title=f"Multiple H1 headings ({len(h1_tags)}) found",
+                description="Using one primary H1 heading keeps page hierarchy clearer for search engines and screen readers.",
+                page_url=url,
+                evidence={"observed": f"Found {len(h1_tags)} <h1> tags: {', '.join(h1_tags[:3])[:120]}", "source": scope_label, "scope": scope_label},
+                confidence=0.90,
+            )
+        )
+    if not has_schema_org:
+        scores["seo"] -= 8
+        findings.append(
+            AuditFindingData(
+                category="seo",
+                severity="low",
+                title="No structured data (Schema.org / JSON-LD) detected",
+                description="Adding LocalBusiness/Organization JSON-LD helps search engines display accurate address, hours, and category details.",
+                page_url=url,
+                evidence={"observed": "No application/ld+json block found", "source": scope_label, "scope": scope_label},
+                confidence=0.90,
+            )
+        )
+    if not og_title or not og_image:
+        scores["seo"] -= 5
+        findings.append(
+            AuditFindingData(
+                category="seo",
+                severity="low",
+                title="Incomplete Open Graph social preview tags",
+                description="Missing og:title or og:image makes links look plain when shared on WhatsApp, LinkedIn, or social apps.",
+                page_url=url,
+                evidence={"observed": f"og:title={bool(og_title)}, og:image={bool(og_image)}", "source": scope_label, "scope": scope_label},
+                confidence=0.92,
+            )
+        )
 
-    if not has_appointment_journey:
-        scores["conversion"] -= 35
-        findings.append(
-            AuditFindingData(
-                category="conversion",
-                severity="high",
-                title="Appointment journey is difficult to locate",
-                description="Primary links do not expose an obvious appointment booking or enquiry call-to-action.",
-                page_url=url,
-                evidence={"observed": "No appointment/book/consult/enquiry link detected in anchor tags", "source": "page HTML"},
-                confidence=0.91,
+    if not is_subpage:
+        if not has_cta_journey:
+            scores["conversion"] -= 35
+            findings.append(
+                AuditFindingData(
+                    category="conversion",
+                    severity="high",
+                    title="Clear enquiry or booking CTA not found",
+                    description="Primary links do not expose an obvious enquiry, booking, admission, quote, or WhatsApp call-to-action.",
+                    page_url=url,
+                    evidence={"observed": "No booking/enquiry/quote/admission/WhatsApp CTA detected in anchor tags", "source": scope_label, "scope": scope_label},
+                    confidence=0.90,
+                )
             )
-        )
-    if not has_contact_link:
-        scores["conversion"] -= 25
-        findings.append(
-            AuditFindingData(
-                category="conversion",
-                severity="medium",
-                title="Contact or call link not clearly exposed",
-                description="Patients looking for clinic hours, directions, or phone contact may face unnecessary friction.",
-                page_url=url,
-                evidence={"observed": "No contact link or tel: href detected on page", "source": "page HTML"},
-                confidence=0.89,
+        if not has_contact_link:
+            scores["conversion"] -= 25
+            findings.append(
+                AuditFindingData(
+                    category="conversion",
+                    severity="medium",
+                    title="Contact or call link not clearly exposed",
+                    description="Prospective customers looking for hours, directions, or phone contact may face unnecessary friction.",
+                    page_url=url,
+                    evidence={"observed": "No contact link, tel:, mailto:, or WhatsApp link detected on homepage", "source": scope_label, "scope": scope_label},
+                    confidence=0.89,
+                )
             )
-        )
-
-    if not has_service_pages:
-        scores["content"] -= 30
-        findings.append(
-            AuditFindingData(
-                category="content",
-                severity="medium",
-                title="No dedicated service or specialty pages linked",
-                description="Linking individual treatments/departments improves patient clarity and service discovery.",
-                page_url=url,
-                evidence={
-                    "observed": f"Checked {len(internal_links)} internal links; none matched service/treatment paths",
-                    "source": "page HTML",
-                },
-                confidence=0.86,
+        if not has_service_pages:
+            scores["content"] -= 30
+            findings.append(
+                AuditFindingData(
+                    category="content",
+                    severity="medium",
+                    title="No dedicated service, program, or offering pages linked",
+                    description="Dedicated pages for individual services, programs, or products improve clarity and search discovery.",
+                    page_url=url,
+                    evidence={
+                        "observed": f"Checked {len(internal_links)} internal links; none matched dedicated offering paths",
+                        "source": scope_label,
+                        "scope": scope_label,
+                    },
+                    confidence=0.86,
+                )
             )
-        )
 
     if images and missing_alt > 0:
         ratio = missing_alt / len(images)
-        penalty = min(35.0, round(ratio * 40.0, 1))
+        penalty = min(60.0, round(ratio * 60.0, 1)) if len(images) >= 5 else min(35.0, round(ratio * 40.0, 1))
         scores["accessibility"] -= penalty
         findings.append(
             AuditFindingData(
                 category="accessibility",
-                severity="medium" if ratio > 0.4 else "low",
+                severity="high" if (len(images) >= 8 and ratio >= 0.8) else "medium" if ratio > 0.35 else "low",
                 title=f"{missing_alt} of {len(images)} images missing alt text",
-                description="Alt descriptions improve accessibility for screen-reader users and image context.",
+                description="Alt descriptions improve accessibility for screen-reader users and give search engines image context.",
                 page_url=url,
-                evidence={"observed": f"{missing_alt}/{len(images)} <img> elements lack non-empty alt attributes", "source": "page HTML"},
+                evidence={"observed": f"{missing_alt}/{len(images)} <img> elements lack non-empty alt attributes", "source": scope_label, "scope": scope_label},
                 confidence=0.98,
             )
         )
 
-    if not has_trust_signals:
+    if not is_subpage and not has_trust_signals:
         scores["trust"] -= 25
         findings.append(
             AuditFindingData(
                 category="trust",
                 severity="low",
-                title="Limited visible professional credentials on page",
-                description="Highlighting doctor qualifications, registration, and experience reinforces patient trust.",
+                title="Limited visible trust or credibility signals",
+                description="Highlighting credentials, accreditations, established history, customer reviews, or policies strengthens visitor trust.",
                 page_url=url,
-                evidence={"observed": "No standard credential markers (MBBS/MD/MS/experience) found in text", "source": "page HTML"},
+                evidence={"observed": "No explicit accreditation, credential, policy, review, or Schema.org signals detected", "source": scope_label, "scope": scope_label},
                 fact_type="hypothesis",
                 confidence=0.72,
             )
@@ -388,9 +628,9 @@ def analyze_html_document(url: str, html: str, http_status: int, has_ssl: bool) 
     clamped = {k: round(max(0.0, min(100.0, v)), 1) for k, v in scores.items()}
     overall = round(sum(clamped.values()) / len(clamped), 1)
     recommended = (
-        "Healthcare Website Redesign & Appointment Flow"
+        "Website Redesign & Conversion Flow"
         if overall < 65
-        else "Service Page Architecture & Technical SEO Optimization"
+        else "Performance, Technical SEO & Architecture Optimization"
         if overall < 82
         else "Conversion Rate & Performance Refinement"
     )
@@ -412,7 +652,12 @@ def analyze_html_document(url: str, html: str, http_status: int, has_ssl: bool) 
             "meta_description": meta_desc,
             "has_viewport": bool(viewport_tag),
             "has_canonical": bool(canonical_tag),
+            "has_schema_org": has_schema_org,
+            "has_og_tags": bool(og_title and og_image),
+            "has_whatsapp_cta": has_whatsapp,
             "h1_count": len(h1_tags),
+            "html_kb": html_kb,
+            "script_count": script_count,
             "internal_links_count": len(set(internal_links)),
             "images_total": len(images),
             "images_missing_alt": missing_alt,
@@ -493,7 +738,8 @@ async def run_website_audit(
         async with httpx.AsyncClient(timeout=timeout_seconds, headers=headers) as client:
             final_url, status_code, html = await _fetch_html_safe(client, safe_url, max_bytes)
 
-            if force_browser or (use_browser_fallback and _looks_like_js_shell(html)):
+            bot_hit = _detect_bot_challenge(status_code, html)
+            if force_browser or (use_browser_fallback and (bot_hit or _looks_like_js_shell(html))):
                 rendered = await crawl_with_crawl4ai(final_url, timeout_ms=browser_timeout_ms)
                 if rendered and rendered.html:
                     final_url = rendered.final_url
@@ -503,19 +749,38 @@ async def run_website_audit(
                     crawler_engine = "crawl4ai"
 
             has_ssl = final_url.startswith("https://")
-            home_result = analyze_html_document(final_url, html, status_code, has_ssl)
-            crawled_pages.append({"url": final_url, "http_status": status_code, "score": home_result.overall_score, "engine": crawler_engine})
+            home_result = analyze_html_document(final_url, html, status_code, has_ssl, is_subpage=False)
+            crawled_pages.append({"url": final_url, "http_status": status_code, "score": home_result.overall_score, "engine": crawler_engine, "status": home_result.status})
 
-            extra_links = select_priority_internal_links(final_url, html, max_extra=max(0, max_pages - 1))
+            if home_result.status == "blocked":
+                home_result.target_url = safe_url
+                home_result.final_url = final_url
+                home_result.pages_crawled = 1
+                home_result.page_metadata["crawled_pages"] = crawled_pages
+                home_result.page_metadata["crawler_engine"] = crawler_engine
+                return home_result
+
+            extra_links = (
+                []
+                if home_result.page_metadata.get("is_placeholder")
+                else select_priority_internal_links(final_url, html, max_extra=max(0, max_pages - 1))
+            )
             seen_findings = {(f.category, f.title) for f in home_result.findings}
             all_emails: set[str] = set(home_result.page_metadata.get("extracted_emails") or [])
+            subpage_scores: dict[str, list[float]] = {k: [v] for k, v in home_result.category_scores.items()}
 
             for link in extra_links:
                 try:
                     sub_final, sub_status, sub_html = await _fetch_html_safe(client, link, max_bytes)
-                    sub_res = analyze_html_document(sub_final, sub_html, sub_status, sub_final.startswith("https://"))
-                    crawled_pages.append({"url": sub_final, "http_status": sub_status, "score": sub_res.overall_score})
+                    sub_res = analyze_html_document(sub_final, sub_html, sub_status, sub_final.startswith("https://"), is_subpage=True)
+                    if sub_res.status == "blocked":
+                        crawled_pages.append({"url": sub_final, "http_status": sub_status, "score": None, "status": "blocked"})
+                        continue
+                    crawled_pages.append({"url": sub_final, "http_status": sub_status, "score": sub_res.overall_score, "status": sub_res.status})
                     all_emails.update(sub_res.page_metadata.get("extracted_emails") or [])
+                    for cat, val in sub_res.category_scores.items():
+                        if cat in {"seo", "accessibility", "technical", "mobile"}:
+                            subpage_scores.setdefault(cat, []).append(val)
                     for sf in sub_res.findings:
                         if (sf.category, sf.title) not in seen_findings or sf.severity == "high":
                             seen_findings.add((sf.category, sf.title))
@@ -523,28 +788,65 @@ async def run_website_audit(
                 except (UnsafeURLError, Exception):
                     continue
 
+            if not home_result.page_metadata.get("is_placeholder"):
+                for cat, vals in subpage_scores.items():
+                    if len(vals) > 1:
+                        weighted_avg = (vals[0] * 2.0 + sum(vals[1:])) / (2.0 + len(vals) - 1)
+                        home_result.category_scores[cat] = round(weighted_avg, 1)
+
             home_result.page_metadata["extracted_emails"] = sorted(all_emails, key=_email_rank)[:10]
 
-        psi = await fetch_pagespeed_metrics(final_url, api_key=pagespeed_api_key, strategy="mobile")
+        psi = await fetch_pagespeed_metrics(final_url, api_key=pagespeed_api_key, strategy="mobile", timeout_seconds=45)
         if psi.status == "completed":
             home_result.page_metadata["pagespeed"] = psi.raw_summary
             if psi.performance_score is not None:
                 home_result.category_scores["performance"] = psi.performance_score
-                if psi.lcp_ms is not None and psi.lcp_ms > 2500:
+                if psi.performance_score < 70:
                     home_result.findings.append(
                         AuditFindingData(
                             category="performance",
-                            severity="high" if psi.lcp_ms > 4000 else "medium",
-                            title=f"Slow Largest Contentful Paint ({round(psi.lcp_ms / 1000, 2)}s on mobile)",
-                            description="Mobile visitors may leave before primary clinic information finishes rendering.",
+                            severity="high" if psi.performance_score < 50 else "medium",
+                            title=f"Low mobile Lighthouse Performance score ({psi.performance_score}/100)",
+                            description="Google PageSpeed Insights indicates sluggish mobile loading that hurts bounce rate and search visibility.",
                             page_url=final_url,
                             evidence={
-                                "observed": f"LCP={psi.lcp_ms}ms, CLS={psi.cls}, INP={psi.inp_ms}ms",
+                                "observed": f"Performance={psi.performance_score}/100, LCP={psi.lcp_ms}ms, CLS={psi.cls}, INP={psi.inp_ms}ms",
                                 "source": "PageSpeed Insights (mobile)",
                             },
-                            confidence=0.96,
+                            confidence=0.98,
                         )
                     )
+            if psi.lcp_ms is not None and psi.lcp_ms > 2500:
+                home_result.findings.append(
+                    AuditFindingData(
+                        category="performance",
+                        severity="high" if psi.lcp_ms > 4000 else "medium",
+                        title=f"Slow Largest Contentful Paint ({round(psi.lcp_ms / 1000, 2)}s on mobile)",
+                        description="Mobile visitors may leave before primary page content finishes rendering (Google 'Good' is <= 2.5s).",
+                        page_url=final_url,
+                        evidence={
+                            "observed": f"LCP={psi.lcp_ms}ms, CLS={psi.cls}, INP={psi.inp_ms}ms",
+                            "source": "PageSpeed Insights (mobile)",
+                        },
+                        confidence=0.98,
+                    )
+                )
+            if psi.cls is not None and psi.cls > 0.1:
+                home_result.findings.append(
+                    AuditFindingData(
+                        category="performance",
+                        severity="high" if psi.cls > 0.25 else "medium",
+                        title=f"Layout shift detected on mobile (CLS {psi.cls})",
+                        description="Visible elements jump while loading, hurting usability (Google 'Good' is <= 0.1).",
+                        page_url=final_url,
+                        evidence={"observed": f"CLS={psi.cls}", "source": "PageSpeed Insights (mobile)"},
+                        confidence=0.97,
+                    )
+                )
+            if psi.seo_score is not None and "seo" in home_result.category_scores and not home_result.page_metadata.get("is_placeholder"):
+                home_result.category_scores["seo"] = round(min(home_result.category_scores["seo"], (home_result.category_scores["seo"] + psi.seo_score) / 2.0), 1)
+            if psi.accessibility_score is not None and "accessibility" in home_result.category_scores and not home_result.page_metadata.get("is_placeholder"):
+                home_result.category_scores["accessibility"] = round(min(home_result.category_scores["accessibility"], (home_result.category_scores["accessibility"] + psi.accessibility_score) / 2.0), 1)
         else:
             home_result.page_metadata["pagespeed"] = {"status": psi.status, "note": psi.error_message}
 
@@ -559,10 +861,19 @@ async def run_website_audit(
             home_result.overall_score = round(
                 sum(home_result.category_scores.values()) / len(home_result.category_scores), 1
             )
+        if not home_result.page_metadata.get("is_placeholder"):
+            home_result.recommended_service = (
+                "Website Redesign & Conversion Flow"
+                if home_result.overall_score < 65
+                else "Performance, Technical SEO & Architecture Optimization"
+                if home_result.overall_score < 82
+                else "Conversion Rate & Performance Refinement"
+            )
         high_count = sum(1 for f in home_result.findings if f.severity == "high")
+        psi_note = f" | Lighthouse Perf {psi.performance_score}/100" if psi.status == "completed" and psi.performance_score is not None else ""
         home_result.summary = (
             f"Audited {len(crawled_pages)} page(s) starting at {final_url}: "
-            f"overall score {home_result.overall_score}/100 with {len(home_result.findings)} structured findings "
+            f"overall score {home_result.overall_score}/100{psi_note} with {len(home_result.findings)} structured findings "
             f"({high_count} high severity). Recommended AKA offering: {home_result.recommended_service}."
         )
         return home_result
@@ -577,7 +888,7 @@ async def run_website_audit(
             category_scores={},
             page_metadata={"crawled_pages": crawled_pages},
             pages_crawled=len(crawled_pages),
-            recommended_service="Clinic Website Reliability & Redesign",
+            recommended_service="Website Reliability & Redesign",
             summary=f"Unable to fetch website for audit: {exc}",
             error_message=str(exc),
         )
