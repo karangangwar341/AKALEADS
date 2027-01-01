@@ -10,21 +10,45 @@ import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 export default function AuditDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [audit, setAudit] = useState<any>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportMsg, setExportMsg] = useState("");
 
   useEffect(() => {
-    apiFetch(`/audits/${id}`).then(setAudit).catch(() => {});
+    apiFetch(`/audits/${id}`).then(setAudit).catch((err) => setExportMsg(err.message));
   }, [id]);
 
   const exportReport = async () => {
-    const token = getToken();
-    const resp = await fetch(`${API_BASE}/audits/${id}/report`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-    if (!resp.ok) return;
-    const html = await resp.text();
-    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    window.open(url, "_blank", "noopener,noreferrer");
+    setExporting(true);
+    setExportMsg("");
+    try {
+      const token = getToken();
+      const resp = await fetch(`${API_BASE}/audits/${id}/report`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        credentials: "include",
+      });
+      if (!resp.ok) {
+        throw new Error(`Export failed (${resp.status}). Please refresh or sign in again.`);
+      }
+      const html = await resp.text();
+      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const safeName = String(audit?.business_name || "website-audit")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "") || "website-audit";
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${safeName}-audit-report.html`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setExportMsg("HTML report downloaded.");
+    } catch (err: any) {
+      setExportMsg(err?.message || "Could not export HTML report.");
+    } finally {
+      setExporting(false);
+    }
   };
 
   if (!audit) return <div className="text-sm text-slate-500">Loading audit report...</div>;
@@ -40,13 +64,17 @@ export default function AuditDetailPage() {
         description={`${audit.target_url} · ${audit.pages_crawled || 1} page(s) crawled`}
         actions={
           <>
-            <button onClick={exportReport} className="btn-secondary">
-              <Download className="h-4 w-4" /> Export HTML Report
+            <button onClick={exportReport} disabled={exporting} className="btn-secondary">
+              <Download className="h-4 w-4" /> {exporting ? "Exporting…" : "Export HTML Report"}
             </button>
             <StatusBadge value={audit.status} />
           </>
         }
       />
+
+      {exportMsg && (
+        <div className="mb-4 rounded-md bg-brand-50 border border-teal-200 px-3 py-2 text-xs text-brand-800">{exportMsg}</div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-3 mb-5">
         <div className="card p-4">
@@ -110,6 +138,11 @@ export default function AuditDetailPage() {
             </div>
             <h3 className="text-sm font-semibold text-slate-900">{f.title}</h3>
             <p className="text-sm text-slate-600 mt-1">{f.description}</p>
+            {f.page_url && (
+              <div className="text-[11px] text-slate-500 mt-1 truncate">
+                Page: <span className="font-mono text-slate-600">{f.page_url}</span>
+              </div>
+            )}
             <div className="mt-2 rounded bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-700 font-mono">
               Observed: {f.evidence?.observed || JSON.stringify(f.evidence)}
             </div>

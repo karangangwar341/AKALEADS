@@ -2,13 +2,14 @@
 
 import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, Plus, Upload } from "lucide-react";
 import { API_BASE, CATEGORY_SUGGESTIONS, apiFetch, formatLabel, getToken } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 
 function LeadsContent() {
+  const router = useRouter();
   const queryClient = useQueryClient();
   const searchParams = useSearchParams();
   const [search, setSearch] = useState("");
@@ -290,12 +291,20 @@ function LeadsContent() {
           </thead>
           <tbody className="divide-y divide-slate-100">
             {leads.map((l) => (
-              <tr key={l.id} className="hover:bg-slate-50">
-                <td className="px-3 py-2.5">
+              <tr
+                key={l.id}
+                onClick={() => router.push(`/leads/${l.id}`)}
+                className="hover:bg-slate-50 cursor-pointer transition-colors"
+              >
+                <td className="px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
                   <input type="checkbox" checked={selectedIds.includes(l.id)} onChange={() => toggleSelect(l.id)} />
                 </td>
                 <td className="px-4 py-2.5">
-                  <Link href={`/leads/${l.id}`} className="font-medium text-slate-900 hover:text-brand-700">
+                  <Link
+                    href={`/leads/${l.id}`}
+                    onClick={(e) => e.stopPropagation()}
+                    className="font-medium text-slate-900 hover:text-brand-700"
+                  >
                     {l.business_name}
                   </Link>
                   <div className="flex flex-wrap items-center gap-1 mt-0.5">
