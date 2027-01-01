@@ -7,12 +7,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from config import get_settings
 from core.enums import CampaignStatus
 from core.exceptions import NotFoundError
 from core.responses import success_response
 from database.models import Approval, AuditLog, Campaign, CampaignLead, Conversation, Lead, User
-from database.session import get_db
+from database.session import SessionLocal, get_db
 from dependencies import get_current_user, require_roles
+from fastapi import BackgroundTasks
 
 router = APIRouter(tags=["campaigns"])
 
@@ -120,18 +122,76 @@ def update_campaign(campaign_id: UUID, payload: CampaignUpdate, db: Session = De
     return success_response(_serialize_campaign(camp, db))
 
 
+def _dispatch_campaign_batch_bg(campaign_id: UUID, max_leads: int | None = None) -> None:
+    from workers.tasks import run_campaign_batch
+
+    with SessionLocal() as bg_db:
+        run_campaign_batch(bg_db, campaign_id, max_leads=max_leads)
+
+
 @router.post("/campaigns/{campaign_id}/start")
-def start_campaign(campaign_id: UUID, db: Session = Depends(get_db), user: User = Depends(require_roles("admin"))):
+def start_campaign(
+    campaign_id: UUID,
+    background_tasks: BackgroundTasks,
+    auto_run: bool = False,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin")),
+):
     camp = db.get(Campaign, campaign_id)
     if not camp:
         raise NotFoundError("Campaign", str(campaign_id))
     # Idempotent start
-    if camp.status != CampaignStatus.ACTIVE.value:
+    newly_started = camp.status != CampaignStatus.ACTIVE.value
+    if newly_started:
         camp.status = CampaignStatus.ACTIVE.value
         db.add(AuditLog(actor_email=user.email, action="campaign.started", resource_type="campaign", resource_id=str(camp.id)))
         db.commit()
         db.refresh(camp)
-    return success_response(_serialize_campaign(camp, db))
+    dispatched = False
+    settings = get_settings()
+    if newly_started and auto_run:
+        if settings.celery_broker_url:
+            try:
+                from workers.tasks import run_campaign_batch_task
+
+                run_campaign_batch_task.delay(str(camp.id))
+                dispatched = True
+            except Exception:
+                background_tasks.add_task(_dispatch_campaign_batch_bg, camp.id, None)
+                dispatched = True
+        else:
+            background_tasks.add_task(_dispatch_campaign_batch_bg, camp.id, None)
+            dispatched = True
+    data = _serialize_campaign(camp, db)
+    data["batch_dispatched"] = dispatched
+    return success_response(data)
+
+
+@router.post("/campaigns/{campaign_id}/run-batch")
+def run_campaign_batch_endpoint(
+    campaign_id: UUID,
+    max_leads: int = 5,
+    skip_live_crawl: bool = False,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "sales")),
+):
+    """Run the prospect intelligence pipeline for eligible leads in an active campaign within daily_limit."""
+    camp = db.get(Campaign, campaign_id)
+    if not camp:
+        raise NotFoundError("Campaign", str(campaign_id))
+    capped = max(1, min(int(max_leads), 50))
+    from workers.tasks import run_campaign_batch
+
+    summary = run_campaign_batch(db, camp.id, max_leads=capped, skip_live_crawl=skip_live_crawl)
+    db.add(AuditLog(
+        actor_email=user.email,
+        action="campaign.batch_executed",
+        resource_type="campaign",
+        resource_id=str(camp.id),
+        details={"processed": summary["processed"], "skipped": summary["skipped"], "status": summary["status"]},
+    ))
+    db.commit()
+    return success_response(summary)
 
 
 @router.post("/campaigns/{campaign_id}/pause")

@@ -6,7 +6,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/app/apps/api/src:/app
 
 COPY pyproject.toml ./
-RUN pip install --no-cache-dir uv && uv pip install --system --no-cache ".[postgres,workers]"
+RUN pip install --no-cache-dir uv \
+    && uv pip install --system --no-cache ".[postgres,workers,ai,crawler,search]" \
+    && playwright install --with-deps chromium
 
 COPY apps/api ./apps/api
 COPY ai ./ai

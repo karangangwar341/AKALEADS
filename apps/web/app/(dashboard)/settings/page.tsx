@@ -7,15 +7,19 @@ import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 export default function SettingsPage() {
   const [providers, setProviders] = useState<any[]>([]);
   const [suppressions, setSuppressions] = useState<any[]>([]);
+  const [showAll, setShowAll] = useState(false);
   const [newEmail, setNewEmail] = useState("");
   const [msg, setMsg] = useState("");
 
-  const load = () =>
-    Promise.all([apiFetch<any[]>("/integrations"), apiFetch<any[]>("/suppression")])
+  const load = (includeAll = showAll) =>
+    Promise.all([
+      apiFetch<any[]>(`/integrations${includeAll ? "?show_all=true" : ""}`),
+      apiFetch<any[]>("/suppression"),
+    ])
       .then(([p, s]) => { setProviders(p); setSuppressions(s); })
       .catch(() => {});
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(showAll); }, [showAll]);
 
   const addSuppress = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -38,7 +42,16 @@ export default function SettingsPage() {
     <div>
       <PageHeader
         title="Integrations & Compliance"
-        description="Replaceable external providers and active opt-out suppression registry."
+        description="Active providers and enforced opt-out suppression registry."
+        actions={
+          <button
+            type="button"
+            onClick={() => setShowAll((prev) => !prev)}
+            className="btn-secondary text-xs py-1.5"
+          >
+            {showAll ? "Show Active Only" : "Show All Providers"}
+          </button>
+        }
       />
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 mb-5">

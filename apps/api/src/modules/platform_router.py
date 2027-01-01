@@ -7,8 +7,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
+from ai.graphs.checkpointer import get_checkpointer
+from ai.graphs.discovery_graph import get_discovery_graph_topology
+from ai.graphs.prospect_pipeline import get_prospect_graph_topology
 from ai.model_gateway.gateway import ModelGateway
+from ai.services.market_researcher import run_market_research_agent
 from config import get_settings
+from integrations.crawling.crawl4ai_crawler import is_crawl4ai_available
+from integrations.search.duckduckgo import is_ddgs_available
 from core.exceptions import ConflictError, NotFoundError
 from core.responses import success_response
 from database.models import (
@@ -240,16 +246,72 @@ def publish_prompt_version(
     return success_response({"id": str(target.id), "agent_name": target.agent_name, "version": target.version, "status": target.status})
 
 
+class MarketResearchRequest(BaseModel):
+    prompt: str = Field(min_length=5, max_length=1000)
+    company_website_url: str = ""
+    default_city: str = "Lucknow"
+
+
+@router.get("/agents/graph")
+def get_agent_graph_info(_: User = Depends(get_current_user)):
+    """Return live compiled LangGraph topologies (prospect pipeline + discovery orchestrator)."""
+    prospect = get_prospect_graph_topology()
+    discovery = get_discovery_graph_topology()
+    prospect["subgraphs"] = [discovery]
+    return success_response(prospect)
+
+
+@router.post("/ai/market-research")
+def market_research(
+    payload: MarketResearchRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Agent 1 — Market Researcher & Natural-Language ICP Architect (LangGraph StateGraph)."""
+    settings = get_settings()
+    gw = ModelGateway(
+        default_provider=settings.default_ai_provider,
+        api_keys={
+            "openai": settings.openai_api_key,
+            "gemini": settings.gemini_api_key,
+            "groq": settings.groq_api_key,
+            "openrouter": settings.openrouter_api_key,
+        },
+        openai_model=settings.openai_model,
+    )
+    res = run_market_research_agent(
+        payload.prompt,
+        gateway=gw,
+        company_website_url=payload.company_website_url,
+        default_city=payload.default_city,
+    )
+    if res["tokens"] > 0 or res["cost_inr"] > 0:
+        db.add(
+            ProviderUsage(
+                provider_name=res["provider"],
+                operation="market_research",
+                units_consumed=float(res["tokens"]),
+                estimated_cost=res["cost_inr"],
+                currency="INR",
+            )
+        )
+    db.add(AuditLog(actor_email=user.email, action="agent.market_research", resource_type="agent", details={"model": res["model"], "cities": res["plan"]["cities"]}))
+    db.commit()
+    return success_response(res)
+
+
 @router.get("/ai/providers")
 def list_ai_providers(_: User = Depends(get_current_user)):
     settings = get_settings()
     gw = ModelGateway(
         default_provider=settings.default_ai_provider,
         api_keys={
+            "openai": settings.openai_api_key,
             "gemini": settings.gemini_api_key,
             "groq": settings.groq_api_key,
             "openrouter": settings.openrouter_api_key,
         },
+        openai_model=settings.openai_model,
     )
     return success_response({
         "default_provider": settings.default_ai_provider,
@@ -258,16 +320,43 @@ def list_ai_providers(_: User = Depends(get_current_user)):
 
 
 @router.get("/integrations")
-def list_integrations(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
-    accounts = db.scalars(select(ProviderAccount).order_by(ProviderAccount.category.asc())).all()
-    return success_response([
-        {
-            "id": str(a.id), "provider_name": a.provider_name, "category": a.category,
-            "display_name": a.display_name, "status": a.status, "enabled": a.enabled,
-            "config_summary": a.config_summary,
-        }
-        for a in accounts
-    ])
+def list_integrations(
+    show_all: bool = False,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    settings = get_settings()
+    # Compute live status directly from runtime config so adding a key in .env reflects immediately
+    catalog = [
+        {"id": "openai", "provider_name": "openai", "category": "ai", "display_name": f"OpenAI ({settings.openai_model})", "status": "configured" if settings.openai_api_key else "not_configured", "enabled": bool(settings.openai_api_key), "config_summary": {"model": settings.openai_model, "active": settings.default_ai_provider == "openai"}},
+        {"id": "gemini", "provider_name": "gemini", "category": "ai", "display_name": "Google Gemini", "status": "configured" if settings.gemini_api_key else "not_configured", "enabled": bool(settings.gemini_api_key), "config_summary": {"model": "gemini-2.0-flash", "active": settings.default_ai_provider == "gemini"}},
+        {"id": "groq", "provider_name": "groq", "category": "ai", "display_name": "Groq Inference", "status": "configured" if settings.groq_api_key else "not_configured", "enabled": bool(settings.groq_api_key), "config_summary": {"model": "llama-3.3-70b-versatile", "active": settings.default_ai_provider == "groq"}},
+        {"id": "openrouter", "provider_name": "openrouter", "category": "ai", "display_name": "OpenRouter", "status": "configured" if settings.openrouter_api_key else "not_configured", "enabled": bool(settings.openrouter_api_key), "config_summary": {"model": "openrouter/auto", "active": settings.default_ai_provider == "openrouter"}},
+        {"id": "local_ai", "provider_name": "local_ai", "category": "ai", "display_name": "Local Deterministic Engine", "status": "available", "enabled": True, "config_summary": {"model": "deterministic-v1", "active": settings.default_ai_provider == "local"}},
+        {"id": "openstreetmap", "provider_name": "openstreetmap", "category": "business_data", "display_name": "OpenStreetMap (Overpass + Nominatim)", "status": "available", "enabled": True, "config_summary": {"requires_key": False}},
+        {"id": "duckduckgo", "provider_name": "duckduckgo", "category": "search", "display_name": "DuckDuckGo Search (ddgs)", "status": "available" if is_ddgs_available() and settings.search_enable_ddgs else "not_configured", "enabled": is_ddgs_available() and settings.search_enable_ddgs, "config_summary": {"requires_key": False}},
+        {"id": "exa", "provider_name": "exa", "category": "business_data", "display_name": "Exa Semantic Search", "status": "configured" if settings.exa_api_key else "not_configured", "enabled": bool(settings.exa_api_key), "config_summary": {"free_tier": "$10/mo credits"}},
+        {"id": "apify", "provider_name": "apify", "category": "business_data", "display_name": "Apify Google Maps Actor", "status": "configured" if settings.apify_api_key else "not_configured", "enabled": bool(settings.apify_api_key), "config_summary": {"free_tier": "$5/mo credits", "actor": settings.apify_google_maps_actor}},
+        {"id": "google_places", "provider_name": "google_places", "category": "business_data", "display_name": "Google Places (New)", "status": "configured" if settings.google_places_api_key else "not_configured", "enabled": bool(settings.google_places_api_key), "config_summary": {"requires_key": True}},
+        {"id": "manual_csv", "provider_name": "manual_csv", "category": "business_data", "display_name": "Manual CSV Import", "status": "available", "enabled": True, "config_summary": {"requires_key": False}},
+        {"id": "crawl_auditor", "provider_name": "crawl_auditor", "category": "crawling", "display_name": "SSRF-Safe HTML Auditor", "status": "available", "enabled": True, "config_summary": {"timeout_s": settings.crawl_timeout_seconds}},
+        {"id": "crawl4ai", "provider_name": "crawl4ai", "category": "crawling", "display_name": "Crawl4AI (Playwright JS)", "status": "available" if is_crawl4ai_available() else "not_configured", "enabled": is_crawl4ai_available() and settings.crawl_use_browser_fallback, "config_summary": {"requires_key": False, "open_source": True}},
+        {"id": "pagespeed", "provider_name": "pagespeed", "category": "crawling", "display_name": "PageSpeed Insights", "status": "configured" if settings.pagespeed_api_key else "not_configured", "enabled": bool(settings.pagespeed_api_key), "config_summary": {"requires_key": True}},
+        {"id": "resend", "provider_name": "resend", "category": "email", "display_name": "Resend Email", "status": "configured" if settings.resend_api_key else "not_configured", "enabled": bool(settings.resend_api_key), "config_summary": {"from": settings.email_from_address}},
+        {"id": "console_email", "provider_name": "console_email", "category": "email", "display_name": "Console Email Adapter (Dev)", "status": "available", "enabled": settings.email_provider == "console", "config_summary": {"from": settings.email_from_address}},
+    ]
+    if show_all:
+        return success_response(catalog)
+    # Hide unconfigured AI/provider clutter; keep configured/available providers (hide local_ai if a real AI provider is configured)
+    has_live_ai = any(p["category"] == "ai" and p["provider_name"] != "local_ai" and p["status"] == "configured" for p in catalog)
+    has_live_email = settings.email_provider == "resend" and bool(settings.resend_api_key)
+    filtered = [
+        p for p in catalog
+        if p["status"] in {"configured", "available"}
+        and not (p["provider_name"] == "local_ai" and has_live_ai)
+        and not (p["provider_name"] == "console_email" and has_live_email)
+    ]
+    return success_response(filtered)
 
 
 @router.get("/integrations/{provider_name}/health")
@@ -282,12 +371,21 @@ def integration_health(provider_name: str, db: Session = Depends(get_db), _: Use
 
 @router.get("/system/monitor")
 def system_monitor(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    settings = get_settings()
     events = db.scalars(select(SystemEvent).order_by(SystemEvent.created_at.desc()).limit(25)).all()
     audits = db.scalars(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(25)).all()
     suppressed_count = db.scalar(select(func.count(SuppressionEntry.id))) or 0
+    worker_mode = (
+        "celery_redis"
+        if settings.celery_broker_url
+        else "inline_async (Celery/Redis ready via docker-compose)"
+    )
+    _, ckpt_backend = get_checkpointer()
     return success_response({
         "api_status": "healthy",
-        "worker_mode": "inline_async (Celery/Redis ready via docker-compose)",
+        "graph_engine": "langgraph",
+        "checkpointer": ckpt_backend,
+        "worker_mode": worker_mode,
         "queue_depth": 0,
         "failed_jobs": 0,
         "suppression_count": suppressed_count,

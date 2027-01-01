@@ -10,6 +10,8 @@ export default function InboxPage() {
   const [simBody, setSimBody] = useState("");
   const [replyBody, setReplyBody] = useState("");
   const [notice, setNotice] = useState("");
+  const [qual, setQual] = useState<any | null>(null);
+  const [qualBusy, setQualBusy] = useState(false);
 
   const loadList = async () => {
     const list = await apiFetch<any[]>("/conversations");
@@ -22,8 +24,24 @@ export default function InboxPage() {
   const openConv = async (id: string) => {
     const detail = await apiFetch<any>(`/conversations/${id}`);
     setActive(detail);
+    setQual(null);
     if (detail?.suggested_reply && !replyBody) {
       setReplyBody(detail.suggested_reply);
+    }
+  };
+
+  const handleQualify = async () => {
+    if (!active) return;
+    setQualBusy(true);
+    setNotice("");
+    try {
+      const res = await apiFetch<any>(`/conversations/${active.id}/qualify`, { method: "POST" });
+      setQual(res);
+      setNotice(`Sales Qualifier scored ${res.qualification.qualification_score}/100 (${res.model}).`);
+    } catch (err: any) {
+      setNotice(err.message);
+    } finally {
+      setQualBusy(false);
     }
   };
 
@@ -173,6 +191,27 @@ export default function InboxPage() {
                 <div className="rounded bg-brand-50/50 border border-teal-200 p-3 text-xs space-y-1">
                   <div className="font-semibold text-brand-800">Suggested Draft Reply</div>
                   <p className="text-slate-700">{active.suggested_reply}</p>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={handleQualify}
+                disabled={qualBusy}
+                className="btn-secondary w-full text-xs py-1.5"
+              >
+                {qualBusy ? "Qualifying..." : "Qualify with AI (Sales Qualifier)"}
+              </button>
+              {qual?.qualification && (
+                <div className="rounded bg-slate-50 border border-slate-200 p-3 text-xs space-y-1">
+                  <div className="flex items-center justify-between font-semibold text-slate-800">
+                    <span>Qualification Score</span>
+                    <span className="tabular-nums">{qual.qualification.qualification_score}/100</span>
+                  </div>
+                  <div className="text-slate-600">Urgency: {formatLabel(qual.qualification.urgency)} · DM: {formatLabel(qual.qualification.decision_maker_status)}</div>
+                  <div className="text-slate-600">Budget: {qual.qualification.budget_signal}</div>
+                  <div className="text-slate-600">Meeting ready: {qual.qualification.ready_for_meeting ? "Yes" : "Not yet"}</div>
+                  <div className="text-slate-600">Opportunity signal: {qual.qualification.create_opportunity ? "Yes" : "Needs more info"}</div>
+                  <p className="text-slate-500 pt-1">{qual.qualification.reasoning}</p>
                 </div>
               )}
             </>

@@ -43,6 +43,241 @@ def publish_pending_outbox_events(self=None):
         return {"published": count, "checked_at": datetime.now(timezone.utc).isoformat()}
 
 
+def run_campaign_batch(
+    db,
+    campaign_id: UUID,
+    *,
+    max_leads: int | None = None,
+    skip_live_crawl: bool = False,
+) -> dict:
+    """
+    Execute the prospect pipeline for eligible leads in an active campaign,
+    strictly respecting campaign.daily_limit and skipping suppressed or already-queued leads.
+    Never auto-sends outbound email; all drafts land in the Approval Center.
+    """
+    from sqlalchemy import func, select
+    from ai.graphs.prospect_pipeline import run_prospect_pipeline
+    from database.models import AgentRun, Approval, Campaign, CampaignLead, Lead
+
+    camp = db.get(Campaign, campaign_id)
+    if not camp:
+        return {"campaign_id": str(campaign_id), "status": "not_found", "processed": 0, "skipped": 0, "results": []}
+    if camp.status != "active":
+        return {"campaign_id": str(campaign_id), "status": f"ignored_{camp.status}", "processed": 0, "skipped": 0, "results": []}
+
+    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    runs_today = db.scalar(
+        select(func.count(AgentRun.id)).where(
+            AgentRun.campaign_id == camp.id,
+            AgentRun.created_at >= today_start,
+        )
+    ) or 0
+    remaining = max(0, int(camp.daily_limit) - int(runs_today))
+    effective_limit = min(remaining, max_leads) if max_leads is not None else remaining
+    if effective_limit <= 0:
+        return {"campaign_id": str(campaign_id), "status": "daily_limit_reached", "processed": 0, "skipped": 0, "remaining_quota": 0, "results": []}
+
+    assigned = db.scalars(select(CampaignLead).where(CampaignLead.campaign_id == camp.id)).all()
+    excluded_statuses = {"suppressed", "duplicate", "invalid", "archived", "won", "lost"}
+
+    processed = 0
+    skipped = 0
+    results: list[dict] = []
+    for cl in assigned:
+        if processed >= effective_limit:
+            break
+        lead = db.get(Lead, cl.lead_id)
+        if not lead or lead.status in excluded_statuses:
+            skipped += 1
+            continue
+        existing_approval = db.scalar(
+            select(Approval.id).where(
+                Approval.lead_id == lead.id,
+                Approval.campaign_id == camp.id,
+                Approval.status.in_(["pending", "approved", "sent"]),
+            )
+        )
+        if existing_approval:
+            skipped += 1
+            continue
+        existing_run = db.scalar(
+            select(AgentRun.id).where(
+                AgentRun.lead_id == lead.id,
+                AgentRun.campaign_id == camp.id,
+                AgentRun.status.in_(["running", "waiting_approval"]),
+            )
+        )
+        if existing_run:
+            skipped += 1
+            continue
+        res = asyncio.run(
+            run_prospect_pipeline(
+                db,
+                lead_id=lead.id,
+                campaign_id=camp.id,
+                actor_name=f"Campaign Batch ({camp.name})",
+                skip_live_crawl=skip_live_crawl,
+            )
+        )
+        processed += 1
+        results.append(res)
+
+    return {
+        "campaign_id": str(camp.id),
+        "status": "completed",
+        "processed": processed,
+        "skipped": skipped,
+        "remaining_quota": max(0, remaining - processed),
+        "results": results,
+    }
+
+
+@_task("workers.tasks.run_campaign_batch_task")
+def run_campaign_batch_task(self_or_campaign_id, campaign_id: str | None = None, max_leads: int | None = None):
+    target_id = campaign_id if campaign_id is not None else str(self_or_campaign_id)
+    from database.session import SessionLocal
+
+    with SessionLocal() as db:
+        return run_campaign_batch(db, UUID(target_id), max_leads=max_leads)
+
+
+@_task("workers.tasks.process_active_campaigns_task")
+def process_active_campaigns_task(self=None):
+    """Periodic beat task that advances all active campaigns within their daily_limit."""
+    from sqlalchemy import select
+    from database.models import Campaign
+    from database.session import SessionLocal
+
+    summaries = []
+    with SessionLocal() as db:
+        active_campaigns = db.scalars(select(Campaign).where(Campaign.status == "active")).all()
+        for camp in active_campaigns:
+            summaries.append(run_campaign_batch(db, camp.id))
+    return {"campaigns_checked": len(summaries), "summaries": summaries}
+
+
+def run_autonomous_growth_cycle(db, *, max_discovery_per_campaign: int = 6) -> dict:
+    """
+    Self-running Explee-style growth cycle orchestrated by LangGraph:
+    For each active campaign:
+      1) If unassigned/eligible pool is below daily_limit, run multi-provider LangGraph Discovery
+         (Exa + Apify + Google Places + Overpass + ddgs fallback).
+      2) Deduplicate, score, and auto-assign newly discovered leads to the campaign.
+      3) Run checkpointed LangGraph prospect_intelligence_pipeline (Crawl4AI + ddgs + OpenAI)
+         up to campaign.daily_limit, pausing at interrupt() in the Approval Center (never auto-sends).
+    """
+    from sqlalchemy import func, select
+    from ai.graphs.discovery_graph import run_discovery_orchestrator
+    from ai.services.scoring import calculate_opportunity_score
+    from database.models import Campaign, CampaignLead, DiscoveryJob, Lead, LeadSource
+    from integrations.business_data.normalizer import extract_domain, normalize_business_name, normalize_phone, normalize_url
+
+    active_campaigns = db.scalars(select(Campaign).where(Campaign.status == "active")).all()
+    cycle_summaries: list[dict] = []
+
+    for camp in active_campaigns:
+        existing_count = db.scalar(
+            select(func.count(CampaignLead.id)).where(CampaignLead.campaign_id == camp.id)
+        ) or 0
+        discovered_added = 0
+        if existing_count < int(camp.daily_limit):
+            city = (camp.target_cities or ["Lucknow"])[0]
+            spec = (camp.specialties or ["dermatology"])[0]
+            prompt = f"Find {spec.replace('_', ' ')} clinics in {city} that need {camp.service_offering}"
+            disc = run_discovery_orchestrator(
+                prompt,
+                requested_provider="auto",
+                limit_per_query=max_discovery_per_campaign,
+                campaign_id=str(camp.id),
+            )
+            for rec in disc["records"]:
+                url = normalize_url(rec.get("website_url") or "")
+                domain = extract_domain(url)
+                norm = normalize_business_name(rec.get("business_name") or "")
+                phone = normalize_phone(rec.get("phone") or "")
+                dup = db.scalar(select(Lead.id).where(Lead.normalized_name == norm, Lead.city == rec.get("city", city)))
+                if not dup and domain:
+                    dup = db.scalar(select(Lead.id).where(Lead.website_domain == domain))
+                if not dup and phone:
+                    dup = db.scalar(select(Lead.id).where(Lead.phone == phone))
+                if dup:
+                    continue
+                opp, brk = calculate_opportunity_score(
+                    specialty=rec.get("specialty", spec),
+                    city=rec.get("city", city),
+                    website_url=url,
+                    has_email=bool(rec.get("email")),
+                    has_phone=bool(rec.get("phone")),
+                )
+                lead = Lead(
+                    business_name=rec["business_name"],
+                    normalized_name=norm,
+                    business_type=rec.get("business_type", "clinic"),
+                    specialty=rec.get("specialty", spec),
+                    city=rec.get("city", city),
+                    state=rec.get("state", ""),
+                    country=rec.get("country", "India"),
+                    address=rec.get("address", ""),
+                    phone=rec.get("phone", ""),
+                    email=rec.get("email", ""),
+                    website_url=url,
+                    website_domain=domain,
+                    source=rec.get("provider", "openstreetmap"),
+                    status="discovered",
+                    opportunity_score=opp,
+                    score_breakdown=brk,
+                    confidence_score=0.65,
+                )
+                db.add(lead)
+                db.flush()
+                db.add(
+                    LeadSource(
+                        lead_id=lead.id,
+                        provider=rec.get("provider", "openstreetmap"),
+                        external_id=rec.get("external_id") or f"auto-{lead.id}",
+                        source_url=rec.get("source_url", ""),
+                        raw_reference=rec.get("raw_reference") or {},
+                    )
+                )
+                db.add(CampaignLead(campaign_id=camp.id, lead_id=lead.id, stage="discovered"))
+                discovered_added += 1
+            db.add(
+                DiscoveryJob(
+                    provider=",".join(disc["providers_used"]) or "auto",
+                    query=prompt[:200],
+                    location=city,
+                    specialty=spec,
+                    limit_count=max_discovery_per_campaign,
+                    status="completed",
+                    discovered_count=disc["raw_count"],
+                    created_count=discovered_added,
+                    duplicate_count=max(0, disc["raw_count"] - discovered_added),
+                    campaign_id=camp.id,
+                )
+            )
+            db.commit()
+
+        batch_res = run_campaign_batch(db, camp.id)
+        cycle_summaries.append({
+            "campaign_id": str(camp.id),
+            "name": camp.name,
+            "discovered_added": discovered_added,
+            "pipeline_processed": batch_res["processed"],
+            "status": batch_res["status"],
+        })
+
+    return {"campaigns_processed": len(cycle_summaries), "cycles": cycle_summaries}
+
+
+@_task("workers.tasks.autonomous_growth_cycle_task")
+def autonomous_growth_cycle_task(self=None):
+    """Scheduled 24/7 autonomous discovery + audit + research + draft cycle (pauses for approval)."""
+    from database.session import SessionLocal
+
+    with SessionLocal() as db:
+        return run_autonomous_growth_cycle(db)
+
+
 @_task("workers.tasks.queue_followups_task")
 def queue_followups_task(self=None):
     """Queues eligible follow-ups into the Approval Center (never auto-sends)."""

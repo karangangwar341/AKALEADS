@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import re
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -8,19 +10,24 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ai.model_gateway.gateway import ModelGateway
 from ai.services.reply_intelligence import classify_reply
+from ai.services.sales_qualifier import qualify_sales_conversation
 from config import get_settings
-from core.enums import ApprovalStatus, LeadStatus, MessageDirection, MessageStatus
+from core.enums import ApprovalStatus, LeadStatus, MessageDirection, MessageStatus, OpportunityStage
 from core.exceptions import AppError, ConflictError, NotFoundError, PolicyViolationError, UnauthorizedError
 from core.responses import success_response
 from database.models import (
     Activity,
+    AgentRun,
     Approval,
     AuditLog,
     Conversation,
     EmailEvent,
     Lead,
     Message,
+    Opportunity,
+    ProviderUsage,
     SuppressionEntry,
     User,
     WebhookEvent,
@@ -29,7 +36,7 @@ from database.session import get_db
 from dependencies import get_current_user, require_roles
 from integrations.email.policy import check_campaign_send_limit, is_recipient_suppressed, is_within_quiet_hours
 from integrations.email.providers import get_email_provider
-from security.auth import compute_content_hash, verify_webhook_signature
+from security.auth import compute_content_hash, verify_svix_signature, verify_webhook_signature
 
 router = APIRouter(tags=["communications"])
 
@@ -299,6 +306,249 @@ def send_approved_message(message_id: UUID, db: Session = Depends(get_db), user:
     return success_response({"id": str(msg.id), "status": msg.status, "provider_message_id": msg.provider_message_id, "detail": res.detail})
 
 
+_ANGLE_EMAIL_RE = re.compile(r"<([^>]+@[^>]+)>")
+
+
+def _extract_email_address(raw: str | list | None) -> str:
+    if not raw:
+        return ""
+    if isinstance(raw, list):
+        raw = raw[0] if raw else ""
+    text = str(raw).strip()
+    m = _ANGLE_EMAIL_RE.search(text)
+    if m:
+        return m.group(1).lower().strip()
+    return text.lower().strip()
+
+
+def _apply_suppression(db: Session, email: str, reason: str, source: str) -> int:
+    norm = _extract_email_address(email)
+    if not norm:
+        return 0
+    if not db.scalar(select(SuppressionEntry).where(SuppressionEntry.email == norm)):
+        domain = norm.split("@", 1)[1] if "@" in norm else ""
+        db.add(SuppressionEntry(email=norm, domain=domain, reason=reason, source=source))
+    cancelled = _cancel_pending_for_email(db, norm)
+    matching_leads = db.scalars(select(Lead).where(Lead.email == norm)).all()
+    for lead in matching_leads:
+        lead.status = LeadStatus.SUPPRESSED.value
+    return cancelled
+
+
+def _classify_inbound(db: Session, body: str, subject: str):
+    settings = get_settings()
+    if settings.ai_enable_llm_reply_fallback and settings.default_ai_provider != "local":
+        gw = ModelGateway(
+            default_provider=settings.default_ai_provider,
+            api_keys={
+                "openai": settings.openai_api_key,
+                "gemini": settings.gemini_api_key,
+                "groq": settings.groq_api_key,
+                "openrouter": settings.openrouter_api_key,
+            },
+            openai_model=settings.openai_model,
+        )
+        classification, meta = gw.classify_reply_with_llm(body, subject)
+        if meta.get("tokens", 0) > 0:
+            db.add(
+                ProviderUsage(
+                    provider_name=meta["provider"],
+                    operation="classify_reply",
+                    units_consumed=float(meta["tokens"]),
+                    estimated_cost=float(meta.get("cost_inr", 0.0)),
+                    currency="INR",
+                )
+            )
+        return classification
+    return classify_reply(body, subject)
+
+
+def _find_or_create_conversation(
+    db: Session,
+    *,
+    conversation_id: UUID | None,
+    sender_email: str,
+    subject: str,
+    provider_message_id: str = "",
+) -> tuple[Conversation | None, Lead | None]:
+    conv: Conversation | None = None
+    if conversation_id:
+        conv = db.get(Conversation, conversation_id)
+    if not conv and provider_message_id:
+        msg = db.scalar(select(Message).where(Message.provider_message_id == provider_message_id))
+        if msg:
+            conv = db.get(Conversation, msg.conversation_id)
+    lead: Lead | None = db.get(Lead, conv.lead_id) if conv else None
+    if not lead and sender_email:
+        lead = db.scalar(select(Lead).where(Lead.email == sender_email).order_by(Lead.created_at.desc()))
+    if not conv and lead:
+        conv = db.scalar(
+            select(Conversation)
+            .where(Conversation.lead_id == lead.id)
+            .order_by(Conversation.last_message_at.desc().nulls_last(), Conversation.created_at.desc())
+        )
+    if not conv and lead:
+        conv = Conversation(
+            lead_id=lead.id,
+            subject=subject or f"Inbound reply from {lead.business_name}",
+            status="open",
+            last_message_at=datetime.now(timezone.utc),
+        )
+        db.add(conv)
+        db.flush()
+    return conv, lead
+
+
+def _process_inbound_reply(
+    db: Session,
+    *,
+    conv: Conversation | None,
+    lead: Lead | None,
+    sender: str,
+    subject: str,
+    body: str,
+    source: str,
+) -> tuple[object, bool]:
+    classification = _classify_inbound(db, body, subject or (conv.subject if conv else ""))
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+
+    if conv:
+        inbound = Message(
+            conversation_id=conv.id,
+            direction=MessageDirection.INBOUND.value,
+            sender=sender,
+            recipient=settings.email_from_address,
+            subject=subject or f"Re: {conv.subject}",
+            body=body,
+            status=MessageStatus.RECEIVED.value,
+            classification=classification.category,
+            classification_confidence=classification.confidence,
+            sent_at=now,
+        )
+        db.add(inbound)
+        conv.last_reply_category = classification.category
+        conv.last_reply_confidence = classification.confidence
+        conv.suggested_reply = classification.suggested_reply
+        conv.requires_human_review = classification.requires_human_review
+        conv.last_message_at = now
+
+    suppressed_now = False
+    if classification.category in {"unsubscribe", "complaint"}:
+        _apply_suppression(db, sender, classification.category, source)
+        suppressed_now = True
+        if conv:
+            conv.status = "closed_suppressed"
+        if lead:
+            lead.status = LeadStatus.SUPPRESSED.value
+    elif classification.category in {"interested", "pricing_question", "information_request"} and lead:
+        if lead.status not in {LeadStatus.OPPORTUNITY.value, LeadStatus.WON.value, LeadStatus.SUPPRESSED.value}:
+            lead.status = LeadStatus.ENGAGED.value
+
+    if lead:
+        lead.last_activity_at = now
+        db.add(Activity(
+            lead_id=lead.id,
+            activity_type="reply_received",
+            summary=f"Inbound reply classified as '{classification.category}' ({int(classification.confidence * 100)}%).",
+            actor_name="Reply Intelligence",
+        ))
+    return classification, suppressed_now
+
+
+@router.post("/conversations/{conversation_id}/qualify")
+def qualify_conversation(
+    conversation_id: UUID,
+    auto_create_opportunity: bool = False,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Agent 8 — Sales Qualifier extracting commercial intent, budget, urgency & meeting readiness."""
+    conv = db.get(Conversation, conversation_id)
+    if not conv:
+        raise NotFoundError("Conversation", str(conversation_id))
+    lead = db.get(Lead, conv.lead_id)
+    if not lead:
+        raise NotFoundError("Lead", str(conv.lead_id))
+    msgs = db.scalars(select(Message).where(Message.conversation_id == conv.id).order_by(Message.created_at.asc())).all()
+    msg_dicts = [{"direction": m.direction, "body": m.body} for m in msgs]
+
+    settings = get_settings()
+    gw = ModelGateway(
+        default_provider=settings.default_ai_provider,
+        api_keys={
+            "openai": settings.openai_api_key,
+            "gemini": settings.gemini_api_key,
+            "groq": settings.groq_api_key,
+            "openrouter": settings.openrouter_api_key,
+        },
+        openai_model=settings.openai_model,
+    )
+    qual, meta = qualify_sales_conversation(
+        gateway=gw,
+        business_name=lead.business_name,
+        specialty=lead.specialty,
+        city=lead.city,
+        messages=msg_dicts,
+    )
+    run = AgentRun(
+        workflow_name="sales_qualifier",
+        lead_id=lead.id,
+        campaign_id=conv.campaign_id,
+        status="completed",
+        current_node="qualify_conversation",
+        model_used=meta["model"],
+        total_tokens=meta["tokens"],
+        estimated_cost_inr=meta["cost_inr"],
+        output_summary=qual.model_dump(),
+        completed_at=datetime.now(timezone.utc),
+    )
+    db.add(run)
+    db.flush()
+    if meta["tokens"] > 0 or meta["cost_inr"] > 0:
+        db.add(
+            ProviderUsage(
+                provider_name=meta["provider"],
+                operation="sales_qualifier",
+                campaign_id=conv.campaign_id,
+                agent_run_id=run.id,
+                units_consumed=float(meta["tokens"]),
+                estimated_cost=meta["cost_inr"],
+                currency="INR",
+            )
+        )
+
+    created_opp_id: str | None = None
+    if auto_create_opportunity and qual.create_opportunity and lead.status != LeadStatus.SUPPRESSED.value:
+        existing_opp = db.scalar(select(Opportunity).where(Opportunity.lead_id == lead.id))
+        if not existing_opp:
+            opp = Opportunity(
+                lead_id=lead.id,
+                title=f"{lead.business_name} — {qual.service_requirement[:120]}",
+                stage=OpportunityStage.DISCOVERY.value if qual.recommended_stage == "none" else qual.recommended_stage,
+                owner_name=user.full_name,
+                notes=qual.reasoning,
+            )
+            db.add(opp)
+            db.flush()
+            lead.status = LeadStatus.OPPORTUNITY.value
+            created_opp_id = str(opp.id)
+    db.add(Activity(
+        lead_id=lead.id,
+        activity_type="qualification",
+        summary=f"Sales Qualifier score {qual.qualification_score}/100 ({'ready for opportunity' if qual.create_opportunity else 'needs follow-up'}).",
+        actor_name="Sales Qualifier Agent",
+    ))
+    db.commit()
+    return success_response({
+        "conversation_id": str(conv.id),
+        "qualification": qual.model_dump(),
+        "model": meta["model"],
+        "fallback_used": meta["fallback_used"],
+        "opportunity_created_id": created_opp_id,
+    })
+
+
 @router.post("/conversations/{conversation_id}/simulate-reply")
 def simulate_inbound_reply(
     conversation_id: UUID,
@@ -310,49 +560,16 @@ def simulate_inbound_reply(
     if not conv:
         raise NotFoundError("Conversation", str(conversation_id))
     lead = db.get(Lead, conv.lead_id)
-    sender = (payload.sender_email or (lead.email if lead else "prospect@example.com")).lower().strip()
-    classification = classify_reply(payload.body, payload.subject or conv.subject)
-
-    settings = get_settings()
-    inbound = Message(
-        conversation_id=conv.id,
-        direction=MessageDirection.INBOUND.value,
+    sender = _extract_email_address(payload.sender_email or (lead.email if lead else "prospect@example.com"))
+    classification, suppressed_now = _process_inbound_reply(
+        db,
+        conv=conv,
+        lead=lead,
         sender=sender,
-        recipient=settings.email_from_address,
         subject=payload.subject or f"Re: {conv.subject}",
         body=payload.body,
-        status=MessageStatus.RECEIVED.value,
-        classification=classification.category,
-        classification_confidence=classification.confidence,
-        sent_at=datetime.now(timezone.utc),
+        source="reply_intelligence",
     )
-    db.add(inbound)
-    conv.last_reply_category = classification.category
-    conv.last_reply_confidence = classification.confidence
-    conv.suggested_reply = classification.suggested_reply
-    conv.requires_human_review = classification.requires_human_review
-    conv.last_message_at = datetime.now(timezone.utc)
-
-    suppressed_now = False
-    if classification.category in {"unsubscribe", "complaint"}:
-        if not db.scalar(select(SuppressionEntry).where(SuppressionEntry.email == sender)):
-            domain = sender.split("@")[1] if "@" in sender else ""
-            db.add(SuppressionEntry(email=sender, domain=domain, reason=classification.category, source="reply_intelligence"))
-        suppressed_now = True
-        conv.status = "closed_suppressed"
-        if lead:
-            lead.status = LeadStatus.SUPPRESSED.value
-        _cancel_pending_for_email(db, sender)
-    elif classification.category in {"interested", "pricing_question", "information_request"} and lead:
-        if lead.status not in {LeadStatus.OPPORTUNITY.value, LeadStatus.WON.value, LeadStatus.SUPPRESSED.value}:
-            lead.status = LeadStatus.ENGAGED.value
-
-    db.add(Activity(
-        lead_id=conv.lead_id,
-        activity_type="reply_received",
-        summary=f"Inbound reply classified as '{classification.category}' ({int(classification.confidence * 100)}%).",
-        actor_name="Reply Intelligence",
-    ))
     db.commit()
     return success_response({
         "conversation_id": str(conv.id),
@@ -366,47 +583,130 @@ async def email_webhook(
     provider: str,
     request: Request,
     x_webhook_signature: str = Header(default=""),
+    svix_id: str = Header(default=""),
+    svix_timestamp: str = Header(default=""),
+    svix_signature: str = Header(default=""),
     db: Session = Depends(get_db),
 ):
     raw_body = await request.body()
     if len(raw_body) > 512_000:
         raise AppError("PAYLOAD_TOO_LARGE", "Webhook payload exceeds 512 KB limit", 413)
     settings = get_settings()
-    if not verify_webhook_signature(raw_body, x_webhook_signature, settings.email_webhook_secret):
-        raise UnauthorizedError("Invalid webhook signature")
+
+    if svix_id or svix_timestamp or svix_signature:
+        secret = settings.resend_webhook_secret or settings.email_webhook_secret
+        if not verify_svix_signature(raw_body, svix_id, svix_timestamp, svix_signature, secret):
+            raise UnauthorizedError("Invalid Svix webhook signature")
+    else:
+        if not verify_webhook_signature(raw_body, x_webhook_signature, settings.email_webhook_secret):
+            raise UnauthorizedError("Invalid webhook signature")
 
     try:
-        body_json = WebhookEmailPayload.model_validate_json(raw_body)
+        raw_json = json.loads(raw_body.decode("utf-8"))
     except Exception as exc:
         raise AppError("INVALID_PAYLOAD", "Invalid webhook JSON payload", 400) from exc
+
+    # Normalize both Resend event envelopes ({type, data}) and canonical WebhookEmailPayload
+    is_resend_envelope = isinstance(raw_json, dict) and "type" in raw_json and isinstance(raw_json.get("data"), dict)
+    if is_resend_envelope:
+        event_type = str(raw_json.get("type") or "").lower().strip()
+        data = raw_json["data"]
+        provider_message_id = str(data.get("email_id") or data.get("id") or "")
+        event_id = svix_id or str(raw_json.get("event_id") or f"{provider_message_id}:{event_type}")
+        sender_email = _extract_email_address(data.get("from") or data.get("to") or data.get("sender_email"))
+        recipient_email = _extract_email_address(data.get("to"))
+        subject = str(data.get("subject") or "")
+        body = str(data.get("text") or data.get("body") or data.get("html") or "")
+        in_reply_to = str(data.get("in_reply_to") or "")
+        conversation_id = None
+    else:
+        try:
+            parsed = WebhookEmailPayload.model_validate(raw_json)
+        except Exception as exc:
+            raise AppError("INVALID_PAYLOAD", "Invalid webhook payload schema", 400) from exc
+        event_id = svix_id or parsed.event_id
+        event_type = parsed.event_type.lower().strip()
+        sender_email = _extract_email_address(parsed.sender_email)
+        recipient_email = ""
+        subject = parsed.subject
+        body = parsed.body
+        provider_message_id = ""
+        in_reply_to = ""
+        conversation_id = parsed.conversation_id
+
     existing = db.scalar(
         select(WebhookEvent).where(
             WebhookEvent.provider == provider,
-            WebhookEvent.external_event_id == body_json.event_id,
+            WebhookEvent.external_event_id == event_id,
         )
     )
     if existing:
-        return success_response({"status": "duplicate_ignored", "event_id": body_json.event_id})
+        return success_response({"status": "duplicate_ignored", "event_id": event_id})
 
     wh = WebhookEvent(
         provider=provider,
-        external_event_id=body_json.event_id,
-        event_type=body_json.event_type,
-        payload=body_json.model_dump(mode="json"),
+        external_event_id=event_id,
+        event_type=event_type,
+        payload=raw_json,
         status="processed",
         processed_at=datetime.now(timezone.utc),
     )
     db.add(wh)
 
-    classification = classify_reply(body_json.body, body_json.subject)
-    if classification.category in {"unsubscribe", "complaint"}:
-        email = body_json.sender_email.lower().strip()
-        if not db.scalar(select(SuppressionEntry).where(SuppressionEntry.email == email)):
-            db.add(SuppressionEntry(email=email, domain=email.split("@")[-1] if "@" in email else "", reason=classification.category, source=f"webhook:{provider}"))
-        _cancel_pending_for_email(db, email)
+    # Delivery lifecycle events (Resend / ESP status callbacks)
+    if event_type in {"email.delivered", "email.bounced", "email.complained", "email.opened", "email.clicked", "delivered", "bounced", "complained"}:
+        msg = (
+            db.scalar(select(Message).where(Message.provider_message_id == provider_message_id))
+            if provider_message_id
+            else None
+        )
+        if msg:
+            db.add(EmailEvent(message_id=msg.id, provider=provider, event_type=event_type, payload=raw_json))
+        norm_target = recipient_email or (msg.recipient if msg else sender_email)
+        if event_type in {"email.delivered", "delivered"} and msg:
+            msg.status = MessageStatus.DELIVERED.value
+        elif event_type in {"email.bounced", "bounced"}:
+            if msg:
+                msg.status = MessageStatus.BOUNCED.value
+            bounce_type = str((raw_json.get("data") or {}).get("bounce", {}).get("type", "hard")).lower() if is_resend_envelope else "hard"
+            if bounce_type != "soft" and norm_target:
+                _apply_suppression(db, norm_target, "hard_bounce", f"webhook:{provider}")
+        elif event_type in {"email.complained", "complained"}:
+            if norm_target:
+                _apply_suppression(db, norm_target, "complaint", f"webhook:{provider}")
+            if msg:
+                conv = db.get(Conversation, msg.conversation_id)
+                if conv:
+                    conv.status = "closed_suppressed"
+        db.commit()
+        return success_response({"status": "processed", "event_id": event_id, "event_type": event_type, "matched_message": bool(msg)})
 
+    # Inbound reply events
+    conv, lead = _find_or_create_conversation(
+        db,
+        conversation_id=conversation_id,
+        sender_email=sender_email,
+        subject=subject,
+        provider_message_id=in_reply_to,
+    )
+    classification, suppressed_now = _process_inbound_reply(
+        db,
+        conv=conv,
+        lead=lead,
+        sender=sender_email,
+        subject=subject,
+        body=body,
+        source=f"webhook:{provider}",
+    )
     db.commit()
-    return success_response({"status": "processed", "event_id": body_json.event_id, "classification": classification.category})
+    return success_response({
+        "status": "processed",
+        "event_id": event_id,
+        "event_type": event_type,
+        "conversation_id": str(conv.id) if conv else None,
+        "classification": classification.category,
+        "suppressed": suppressed_now,
+    })
 
 
 @router.get("/suppression")

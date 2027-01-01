@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urldefrag, urljoin, urlparse
@@ -7,8 +8,68 @@ from urllib.parse import urldefrag, urljoin, urlparse
 import httpx
 from bs4 import BeautifulSoup
 
+from integrations.crawling.crawl4ai_crawler import crawl_with_crawl4ai
 from integrations.crawling.pagespeed import fetch_pagespeed_metrics
 from integrations.crawling.ssrf import UnsafeURLError, validate_safe_url
+
+_EMAIL_REGEX = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
+_IGNORED_EMAIL_DOMAINS = {
+    "example.com", "example.org", "example.net", "sentry.io", "wixpress.com",
+    "schema.org", "yourdomain.com", "domain.com", "email.com", "yoursite.com",
+    "placeholder.com", "localhost",
+}
+_IGNORED_EMAIL_LOCAL_PREFIXES = ("noreply", "no-reply", "donotreply", "do-not-reply", "mailer-daemon", "postmaster")
+_ROLE_EMAIL_PRIORITY = (
+    "appointments", "appointment", "booking", "care", "reception", "clinic",
+    "contact", "enquiry", "inquiry", "info", "hello", "desk", "help", "admin", "dr",
+)
+
+
+def _is_valid_business_email(addr: str) -> bool:
+    email = addr.lower().strip().strip(".,;:()<>[]\"'")
+    if not email or "@" not in email or ".." in email:
+        return False
+    local, domain = email.split("@", 1)
+    if not local or not domain or "." not in domain:
+        return False
+    if any(domain == d or domain.endswith("." + d) for d in _IGNORED_EMAIL_DOMAINS):
+        return False
+    if domain.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".css", ".js")):
+        return False
+    if local.startswith(_IGNORED_EMAIL_LOCAL_PREFIXES):
+        return False
+    return len(email) <= 120
+
+
+def _email_rank(email: str) -> tuple[int, int, str]:
+    local = email.split("@", 1)[0]
+    for idx, prefix in enumerate(_ROLE_EMAIL_PRIORITY):
+        if local == prefix or local.startswith(prefix + ".") or local.startswith(prefix + "_"):
+            return (0, idx, email)
+    return (1, 99, email)
+
+
+def extract_contact_emails(html: str, soup: BeautifulSoup | None = None) -> list[str]:
+    """Extract and rank publicly listed business contact emails from HTML (mailto: + visible text)."""
+    parsed = soup or BeautifulSoup(html, "html.parser")
+    found: set[str] = set()
+
+    for a in parsed.find_all("a", href=True):
+        href = (a.get("href") or "").strip()
+        if href.lower().startswith("mailto:"):
+            raw = href[7:].split("?", 1)[0]
+            for part in raw.split(","):
+                cand = part.lower().strip().strip(".,;:()<>[]\"'")
+                if _is_valid_business_email(cand):
+                    found.add(cand)
+
+    visible_text = parsed.get_text(" ", strip=True)
+    for match in _EMAIL_REGEX.findall(visible_text):
+        cand = match.lower().strip().strip(".,;:()<>[]\"'")
+        if _is_valid_business_email(cand):
+            found.add(cand)
+
+    return sorted(found, key=_email_rank)[:10]
 
 HIGH_VALUE_KEYWORDS = (
     "service",
@@ -355,6 +416,7 @@ def analyze_html_document(url: str, html: str, http_status: int, has_ssl: bool) 
             "internal_links_count": len(set(internal_links)),
             "images_total": len(images),
             "images_missing_alt": missing_alt,
+            "extracted_emails": extract_contact_emails(html, soup),
         },
         pages_crawled=1,
         recommended_service=recommended,
@@ -379,12 +441,31 @@ async def _fetch_html_safe(client: httpx.AsyncClient, raw_url: str, max_bytes: i
     return final_url, resp.status_code, content
 
 
+def _looks_like_js_shell(html: str) -> bool:
+    """Detect SPA / JS-rendered shells where static httpx HTML lacks real patient-facing content."""
+    if not html or len(html) < 40:
+        return True
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript", "svg"]):
+        tag.decompose()
+    visible_text = soup.get_text(" ", strip=True)
+    if len(visible_text) < 250:
+        lower = html.lower()
+        spa_markers = ('id="root"', "id='root'", 'id="__next"', 'id="app"', "id='app'", "__nuxt", "data-reactroot", "ng-version")
+        if any(m in lower for m in spa_markers) or len(visible_text) < 80:
+            return True
+    return False
+
+
 async def run_website_audit(
     raw_url: str,
     timeout_seconds: int = 12,
     max_bytes: int = 2_000_000,
     max_pages: int = 4,
     pagespeed_api_key: str = "",
+    use_browser_fallback: bool = True,
+    force_browser: bool = False,
+    browser_timeout_ms: int = 20000,
 ) -> WebsiteAuditResult:
     try:
         safe_url = validate_safe_url(raw_url)
@@ -406,27 +487,43 @@ async def run_website_audit(
 
     headers = {"User-Agent": "AKA-Growth-Engine-Auditor/0.2 (+https://akainnovations.in)"}
     crawled_pages: list[dict[str, Any]] = []
+    crawler_engine = "httpx"
+    markdown_excerpt = ""
     try:
         async with httpx.AsyncClient(timeout=timeout_seconds, headers=headers) as client:
             final_url, status_code, html = await _fetch_html_safe(client, safe_url, max_bytes)
+
+            if force_browser or (use_browser_fallback and _looks_like_js_shell(html)):
+                rendered = await crawl_with_crawl4ai(final_url, timeout_ms=browser_timeout_ms)
+                if rendered and rendered.html:
+                    final_url = rendered.final_url
+                    status_code = rendered.http_status or status_code
+                    html = rendered.html
+                    markdown_excerpt = rendered.markdown_excerpt
+                    crawler_engine = "crawl4ai"
+
             has_ssl = final_url.startswith("https://")
             home_result = analyze_html_document(final_url, html, status_code, has_ssl)
-            crawled_pages.append({"url": final_url, "http_status": status_code, "score": home_result.overall_score})
+            crawled_pages.append({"url": final_url, "http_status": status_code, "score": home_result.overall_score, "engine": crawler_engine})
 
             extra_links = select_priority_internal_links(final_url, html, max_extra=max(0, max_pages - 1))
             seen_findings = {(f.category, f.title) for f in home_result.findings}
+            all_emails: set[str] = set(home_result.page_metadata.get("extracted_emails") or [])
 
             for link in extra_links:
                 try:
                     sub_final, sub_status, sub_html = await _fetch_html_safe(client, link, max_bytes)
                     sub_res = analyze_html_document(sub_final, sub_html, sub_status, sub_final.startswith("https://"))
                     crawled_pages.append({"url": sub_final, "http_status": sub_status, "score": sub_res.overall_score})
+                    all_emails.update(sub_res.page_metadata.get("extracted_emails") or [])
                     for sf in sub_res.findings:
                         if (sf.category, sf.title) not in seen_findings or sf.severity == "high":
                             seen_findings.add((sf.category, sf.title))
                             home_result.findings.append(sf)
                 except (UnsafeURLError, Exception):
                     continue
+
+            home_result.page_metadata["extracted_emails"] = sorted(all_emails, key=_email_rank)[:10]
 
         psi = await fetch_pagespeed_metrics(final_url, api_key=pagespeed_api_key, strategy="mobile")
         if psi.status == "completed":
@@ -455,6 +552,9 @@ async def run_website_audit(
         home_result.final_url = final_url
         home_result.pages_crawled = len(crawled_pages)
         home_result.page_metadata["crawled_pages"] = crawled_pages
+        home_result.page_metadata["crawler_engine"] = crawler_engine
+        if markdown_excerpt:
+            home_result.page_metadata["markdown_excerpt"] = markdown_excerpt
         if home_result.category_scores:
             home_result.overall_score = round(
                 sum(home_result.category_scores.values()) / len(home_result.category_scores), 1

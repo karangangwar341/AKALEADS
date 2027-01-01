@@ -45,10 +45,14 @@ def test_alembic_0003_unified_crm_analytics_roundtrip(tmp_path: Path):
 
 
 def test_public_inquiry_intake_and_crm_controls():
+    from config import get_settings
+    intake_key = get_settings().public_intake_api_key
+    intake_headers = {"X-Intake-Key": intake_key} if intake_key else {}
     with TestClient(app) as c:
         email = f"school-{uuid4().hex[:6]}@academy.example"
         r = c.post(
             "/api/v1/public/inquiries",
+            headers=intake_headers,
             json={
                 "firstName": "Asha",
                 "lastName": "Verma",

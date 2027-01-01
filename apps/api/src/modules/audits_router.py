@@ -13,11 +13,12 @@ from ai.services.scoring import calculate_opportunity_score
 from config import get_settings
 from core.exceptions import AppError, NotFoundError
 from core.responses import success_response
-from database.models import Activity, AuditFinding, AuditLog, Lead, ProviderUsage, User, WebsiteAudit
+from database.models import Activity, AuditFinding, AuditLog, Lead, ProviderUsage, SuppressionEntry, User, WebsiteAudit
 from database.session import get_db
 from dependencies import get_current_user
 from integrations.crawling.auditor import run_website_audit
 from integrations.crawling.report import render_audit_html_report
+from integrations.email.policy import is_recipient_suppressed
 
 router = APIRouter(tags=["audits"])
 
@@ -26,6 +27,7 @@ class RunAuditRequest(BaseModel):
     url: str | None = None
     max_pages: int = Field(default=4, ge=1, le=10)
     include_pagespeed: bool = True
+    force_browser: bool = False
 
 
 def _serialize_audit(audit: WebsiteAudit, include_findings: bool = False) -> dict:
@@ -127,6 +129,9 @@ async def create_lead_audit(lead_id: UUID, payload: RunAuditRequest | None = Non
         max_bytes=settings.crawl_max_bytes,
         max_pages=max_pages,
         pagespeed_api_key=psi_key,
+        use_browser_fallback=settings.crawl_use_browser_fallback,
+        force_browser=bool(payload and payload.force_browser),
+        browser_timeout_ms=settings.crawl_browser_timeout_ms,
     )
 
     audit = WebsiteAudit(
@@ -163,6 +168,18 @@ async def create_lead_audit(lead_id: UUID, payload: RunAuditRequest | None = Non
 
     if result.status == "completed":
         lead.audit_score = result.overall_score
+        extracted_emails = result.page_metadata.get("extracted_emails") or []
+        if not lead.email and extracted_emails:
+            for cand in extracted_emails:
+                if not is_recipient_suppressed(db, cand):
+                    lead.email = cand
+                    db.add(Activity(
+                        lead_id=lead.id,
+                        activity_type="enrichment",
+                        summary=f"Extracted public contact email '{cand}' from website audit (unverified).",
+                        actor_name="Website Auditor",
+                    ))
+                    break
         opp, brk = calculate_opportunity_score(
             specialty=lead.specialty, city=lead.city, website_url=lead.website_url,
             audit_score=result.overall_score, has_email=bool(lead.email), has_phone=bool(lead.phone), verified=lead.verified,

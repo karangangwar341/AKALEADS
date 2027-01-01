@@ -2,8 +2,8 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Plus, Upload } from "lucide-react";
-import { apiFetch, formatLabel } from "@/lib/api";
+import { Download, Plus, Upload } from "lucide-react";
+import { API_BASE, apiFetch, formatLabel, getToken } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 
 export default function LeadsPage() {
@@ -65,6 +65,32 @@ export default function LeadsPage() {
     }
   };
 
+  const handleExport = async () => {
+    setMsg("");
+    try {
+      const q = new URLSearchParams();
+      if (search) q.set("search", search);
+      if (city) q.set("city", city);
+      if (status) q.set("status", status);
+      if (direction) q.set("direction", direction);
+      const token = getToken();
+      const resp = await fetch(`${API_BASE}/leads/export?${q.toString()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        credentials: "include",
+      });
+      if (!resp.ok) throw new Error(`Export failed (${resp.status})`);
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "aka-leads-export.csv";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setMsg(err.message);
+    }
+  };
+
   return (
     <div>
       <PageHeader
@@ -72,6 +98,10 @@ export default function LeadsPage() {
         description="Healthcare business database with source provenance, website scores, and lifecycle tracking."
         actions={
           <>
+            <button type="button" onClick={handleExport} className="btn-secondary">
+              <Download className="h-4 w-4" />
+              Export CSV
+            </button>
             <label className="btn-secondary cursor-pointer">
               <Upload className="h-4 w-4" />
               Import CSV

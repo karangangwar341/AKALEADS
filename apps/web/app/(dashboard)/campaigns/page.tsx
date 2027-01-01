@@ -38,8 +38,23 @@ export default function CampaignsPage() {
   };
 
   const transition = async (id: string, action: "start" | "pause" | "resume") => {
-    await apiFetch(`/campaigns/${id}/${action}`, { method: "POST" });
+    setNotice("");
+    const res = await apiFetch<any>(`/campaigns/${id}/${action}${action === "start" ? "?auto_run=true" : ""}`, { method: "POST" });
+    if (action === "start" && res?.batch_dispatched) {
+      setNotice("Campaign started and eligible lead pipeline batch queued (respecting daily limit).");
+    }
     await load();
+  };
+
+  const runBatch = async (id: string) => {
+    setNotice("");
+    try {
+      const res = await apiFetch<any>(`/campaigns/${id}/run-batch?max_leads=5`, { method: "POST" });
+      setNotice(`Batch ${res.status}: processed ${res.processed} lead(s), skipped ${res.skipped} (remaining daily quota: ${res.remaining_quota ?? "—"}).`);
+      await load();
+    } catch (err: any) {
+      setNotice(err.message);
+    }
   };
 
   const assignLeads = async (id: string) => {
@@ -133,9 +148,14 @@ export default function CampaignsPage() {
                   </button>
                 )}
                 {c.status === "active" && (
-                  <button onClick={() => transition(c.id, "pause")} className="btn-secondary text-xs py-1.5 px-3">
-                    <Pause className="h-3.5 w-3.5" /> Pause
-                  </button>
+                  <>
+                    <button onClick={() => runBatch(c.id)} className="btn-primary text-xs py-1.5 px-3">
+                      Run Batch
+                    </button>
+                    <button onClick={() => transition(c.id, "pause")} className="btn-secondary text-xs py-1.5 px-3">
+                      <Pause className="h-3.5 w-3.5" /> Pause
+                    </button>
+                  </>
                 )}
                 {c.status === "paused" && (
                   <button onClick={() => transition(c.id, "resume")} className="btn-primary text-xs py-1.5 px-3">

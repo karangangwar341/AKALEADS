@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Search } from "lucide-react";
+import { Search, Sparkles } from "lucide-react";
 import { apiFetch, formatLabel } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 
@@ -12,11 +12,38 @@ export default function DiscoveryPage() {
   const [location, setLocation] = useState("Lucknow");
   const [specialty, setSpecialty] = useState("dermatology");
   const [limit, setLimit] = useState(10);
+  const [nlPrompt, setNlPrompt] = useState("");
+  const [nlPlan, setNlPlan] = useState<any | null>(null);
+  const [nlBusy, setNlBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
 
   const load = () => apiFetch<any[]>("/discovery/jobs").then(setJobs).catch(() => {});
   useEffect(() => { load(); }, []);
+
+  const handleNlSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!nlPrompt.trim()) return;
+    setNlBusy(true);
+    setMsg("");
+    setNlPlan(null);
+    try {
+      const res = await apiFetch<any>("/discovery/nl-search", {
+        method: "POST",
+        body: JSON.stringify({ prompt: nlPrompt.trim(), provider: "auto", limit_per_query: 6 }),
+      });
+      setNlPlan(res);
+      setMsg(
+        `AI Discovery (${(res.providers_used || []).join(", ")}${res.fallback_triggered ? " + ddgs fallback" : ""}): ` +
+        `${res.discovered_count} found, ${res.created_count} added, ${res.duplicate_count} duplicates skipped.`
+      );
+      await load();
+    } catch (err: any) {
+      setMsg(err.message);
+    } finally {
+      setNlBusy(false);
+    }
+  };
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -43,11 +70,43 @@ export default function DiscoveryPage() {
         description="Search healthcare businesses across replaceable providers with deduplication and source provenance."
       />
 
+      <form onSubmit={handleNlSearch} className="card p-4 mb-4 space-y-2.5 border-teal-200 bg-brand-50/30">
+        <div className="flex items-center gap-2 text-xs font-semibold text-brand-800 uppercase">
+          <Sparkles className="h-3.5 w-3.5" />
+          AI Natural-Language Prospecting (LangGraph Market Researcher)
+        </div>
+        <div className="flex flex-col md:flex-row gap-2">
+          <input
+            className="input flex-1"
+            placeholder='e.g. "Find dermatology and dental clinics in Lucknow that need modern websites"'
+            value={nlPrompt}
+            onChange={(e) => setNlPrompt(e.target.value)}
+            required
+          />
+          <button type="submit" disabled={nlBusy} className="btn-primary whitespace-nowrap">
+            <Sparkles className="h-4 w-4" />
+            {nlBusy ? "Researching..." : "Ask AI & Discover"}
+          </button>
+        </div>
+        {nlPlan && (
+          <div className="rounded bg-white border border-slate-200 p-3 text-xs space-y-1">
+            <div className="font-semibold text-slate-900">ICP Plan · {nlPlan.plan?.service_offering}</div>
+            <p className="text-slate-600">{nlPlan.plan?.ideal_customer_profile}</p>
+            <div className="text-slate-500">
+              Queries run: <span className="font-mono text-slate-700">{(nlPlan.queries_executed || []).join(" · ")}</span>
+            </div>
+          </div>
+        )}
+      </form>
+
       <form onSubmit={handleSearch} className="card p-4 mb-5 grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
         <div>
           <label className="label">Provider</label>
           <select className="input" value={provider} onChange={(e) => setProvider(e.target.value)}>
-            <option value="openstreetmap">OpenStreetMap (No key)</option>
+            <option value="openstreetmap">OpenStreetMap (Overpass, $0)</option>
+            <option value="duckduckgo">DuckDuckGo Web Search ($0)</option>
+            <option value="exa">Exa Semantic ($10/mo free)</option>
+            <option value="apify">Apify Google Maps ($5/mo free)</option>
             <option value="google_places">Google Places (API key)</option>
           </select>
         </div>

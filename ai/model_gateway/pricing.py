@@ -4,6 +4,8 @@ from __future__ import annotations
 # Update these rates as provider pricing changes.
 MODEL_RATES_INR_PER_1K: dict[str, tuple[float, float]] = {
     "deterministic-v1": (0.0, 0.0),
+    "gpt-4o-mini": (0.0126, 0.0504),
+    "gpt-4o": (0.21, 0.84),
     "gemini-2.0-flash": (0.0084, 0.0336),
     "llama-3.3-70b-versatile": (0.0496, 0.0664),
     "openrouter/auto": (0.05, 0.15),

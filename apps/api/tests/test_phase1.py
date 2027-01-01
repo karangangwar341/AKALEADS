@@ -230,7 +230,8 @@ async def test_pipeline_no_website_queues_approval_with_exact_hash(isolated_db):
     db, _ = isolated_db
     lead = _make_lead(db, business_name="Aesthetic Care Lucknow", website_url="")
 
-    result = await run_prospect_pipeline(db, lead_id=lead.id, skip_live_crawl=False)
+    with patch("ai.graphs.prospect_pipeline.find_official_website", return_value=None):
+        result = await run_prospect_pipeline(db, lead_id=lead.id, skip_live_crawl=False)
     assert result["status"] == "waiting_approval"
     assert result["approval_id"] is not None
 
@@ -243,11 +244,11 @@ async def test_pipeline_no_website_queues_approval_with_exact_hash(isolated_db):
     steps = {s.node_name: s.status for s in db.scalars(select(AgentStep).where(AgentStep.run_id == run.id)).all()}
     assert steps == {
         "validate_url_ssrf": "skipped",
-        "crawl_and_audit_website": "skipped",
+        "reuse_existing_audit": "skipped",
         "calculate_opportunity_score": "completed",
         "summarize_research": "completed",
         "draft_evidence_outreach": "completed",
-        "queue_human_approval": "completed",
+        "create_approval_record": "completed",
     }
 
     appr = db.get(Approval, __import__("uuid").UUID(result["approval_id"]))
@@ -323,7 +324,7 @@ async def test_pipeline_ssrf_url_fails_safely_without_fetching(isolated_db):
     run = db.get(AgentRun, __import__("uuid").UUID(result["run_id"]))
     steps = {s.node_name: s for s in db.scalars(select(AgentStep).where(AgentStep.run_id == run.id)).all()}
     assert steps["validate_url_ssrf"].status == "failed"
-    assert steps["crawl_and_audit_website"].status == "skipped"
+    assert steps["reuse_existing_audit"].status == "skipped"
 
 
 async def test_pipeline_suppressed_email_skips_approval(isolated_db):

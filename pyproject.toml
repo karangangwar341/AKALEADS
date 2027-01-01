@@ -28,8 +28,16 @@ workers = [
     "redis>=5.1.0",
 ]
 ai = [
-    "langgraph>=0.2.35",
+    "langgraph>=1.0.0",
     "langchain-core>=0.3.10",
+    "langgraph-checkpoint-postgres>=2.0.0",
+    "psycopg-pool>=3.2.0",
+]
+crawler = [
+    "crawl4ai>=0.4.0",
+]
+search = [
+    "ddgs>=9.0.0",
 ]
 dev = [
     "pytest>=8.3.0",

@@ -47,8 +47,13 @@ export async function apiFetch<T = any>(path: string, init: RequestInit = {}): P
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
   }
-  const resp = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  const resp = await fetch(`${API_BASE}${path}`, { ...init, headers, credentials: "include" });
   const json = await resp.json().catch(() => ({}));
+  if (resp.status === 401 && typeof window !== "undefined" && !path.startsWith("/auth/login")) {
+    clearAuth();
+    window.location.replace("/login");
+    throw new Error("Session expired. Please sign in again.");
+  }
   if (!resp.ok || json.success === false) {
     const msg = json?.error?.message || `Request failed (${resp.status})`;
     throw new Error(msg);

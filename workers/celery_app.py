@@ -30,6 +30,14 @@ try:
                 "task": "workers.tasks.queue_followups_task",
                 "schedule": 3600.0,
             },
+            "process-active-campaigns-every-30m": {
+                "task": "workers.tasks.process_active_campaigns_task",
+                "schedule": 1800.0,
+            },
+            "autonomous-growth-cycle-every-2h": {
+                "task": "workers.tasks.autonomous_growth_cycle_task",
+                "schedule": 7200.0,
+            },
         },
     )
 except ImportError:

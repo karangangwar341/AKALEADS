@@ -212,6 +212,7 @@ def seed_database(db: Session) -> None:
         ("openstreetmap", "business_data", "OpenStreetMap Nominatim", "available", {"requires_key": False}),
         ("google_places", "business_data", "Google Places (New)", "configured" if settings.google_places_api_key else "not_configured", {"requires_key": True}),
         ("manual_csv", "business_data", "Manual CSV Import", "available", {"requires_key": False}),
+        ("openai", "ai", "OpenAI", "configured" if settings.openai_api_key else "not_configured", {"model": settings.openai_model}),
         ("local_ai", "ai", "Local Deterministic Engine", "available", {"model": "deterministic-v1"}),
         ("gemini", "ai", "Google Gemini", "configured" if settings.gemini_api_key else "not_configured", {"model": "gemini-2.0-flash"}),
         ("groq", "ai", "Groq Inference", "configured" if settings.groq_api_key else "not_configured", {"model": "llama-3.3-70b-versatile"}),

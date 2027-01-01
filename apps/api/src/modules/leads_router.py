@@ -7,12 +7,15 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from ai.graphs.discovery_graph import run_discovery_orchestrator
 from ai.graphs.prospect_pipeline import run_prospect_pipeline
 from ai.model_gateway.gateway import ModelGateway
+from ai.services.market_researcher import run_market_research_agent
 from ai.services.scoring import calculate_opportunity_score
 from core.enums import ALLOWED_LEAD_TRANSITIONS, LeadStatus
 from core.exceptions import AppError, ConflictError, NotFoundError
@@ -38,9 +41,12 @@ from database.models import (
 )
 from database.session import get_db
 from dependencies import get_current_user, require_roles
+from integrations.business_data.apify import ApifyGoogleMapsProvider
+from integrations.business_data.exa import ExaSearchProvider
 from integrations.business_data.google_places import GooglePlacesProvider
 from integrations.business_data.normalizer import extract_domain, normalize_business_name, normalize_phone, normalize_url
 from integrations.business_data.openstreetmap import OpenStreetMapProvider
+from integrations.search.duckduckgo import DuckDuckGoDiscoveryProvider
 from config import get_settings
 
 router = APIRouter(tags=["leads", "discovery"])
@@ -280,6 +286,61 @@ def create_lead(payload: LeadCreate, db: Session = Depends(get_db), user: User =
     return success_response(_serialize_lead(lead, include_relations=True))
 
 
+def _csv_safe(value: Any) -> str:
+    """Neutralize CSV formula injection (=, +, -, @, tab, CR) before spreadsheet export."""
+    text = "" if value is None else str(value)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text
+    return text
+
+
+@router.get("/leads/export")
+def export_leads_csv(
+    search: str | None = Query(default=None),
+    city: str | None = Query(default=None),
+    specialty: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    direction: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    stmt = select(Lead).order_by(Lead.opportunity_score.desc().nulls_last(), Lead.created_at.desc())
+    if search:
+        term = f"%{search.strip()}%"
+        stmt = stmt.where(or_(Lead.business_name.ilike(term), Lead.city.ilike(term), Lead.website_domain.ilike(term), Lead.email.ilike(term)))
+    if city:
+        stmt = stmt.where(Lead.city.ilike(f"%{city.strip()}%"))
+    if specialty:
+        stmt = stmt.where(Lead.specialty == specialty.strip().lower())
+    if status:
+        stmt = stmt.where(Lead.status == status.strip().lower())
+    if direction:
+        stmt = stmt.where(Lead.direction == direction.strip().lower())
+
+    rows = db.scalars(stmt.limit(5000)).all()
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([
+        "business_name", "specialty", "city", "state", "email", "phone",
+        "website_url", "audit_score", "opportunity_score", "status", "source", "direction", "verified",
+    ])
+    for r in rows:
+        writer.writerow([
+            _csv_safe(r.business_name), _csv_safe(r.specialty), _csv_safe(r.city), _csv_safe(r.state),
+            _csv_safe(r.email), _csv_safe(r.phone), _csv_safe(r.website_url),
+            r.audit_score if r.audit_score is not None else "",
+            r.opportunity_score if r.opportunity_score is not None else "",
+            _csv_safe(r.status), _csv_safe(r.source), _csv_safe(r.direction),
+            "yes" if r.verified else "no",
+        ])
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="aka-leads-export.csv"'},
+    )
+
+
 @router.get("/leads/{lead_id}")
 def get_lead(lead_id: UUID, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     lead = db.get(Lead, lead_id)
@@ -440,6 +501,15 @@ async def run_discovery(payload: DiscoverySearchRequest, db: Session = Depends(g
     settings = get_settings()
     if payload.provider == "google_places":
         provider = GooglePlacesProvider(api_key=settings.google_places_api_key)
+    elif payload.provider == "exa":
+        provider = ExaSearchProvider(api_key=settings.exa_api_key)
+    elif payload.provider == "apify":
+        provider = ApifyGoogleMapsProvider(
+            api_key=settings.apify_api_key,
+            actor_id=settings.apify_google_maps_actor,
+        )
+    elif payload.provider == "duckduckgo":
+        provider = DuckDuckGoDiscoveryProvider()
     else:
         provider = OpenStreetMapProvider()
 
@@ -514,6 +584,125 @@ async def run_discovery(payload: DiscoverySearchRequest, db: Session = Depends(g
     })
 
 
+class NaturalLanguageDiscoveryRequest(BaseModel):
+    prompt: str = Field(min_length=5, max_length=1000)
+    provider: str = "auto"
+    company_website_url: str = ""
+    limit_per_query: int = Field(default=6, ge=1, le=20)
+    campaign_id: UUID | None = None
+
+
+@router.post("/discovery/nl-search")
+async def run_nl_discovery(
+    payload: NaturalLanguageDiscoveryRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """
+    Explee-style autonomous prospecting powered by the LangGraph Discovery Orchestrator:
+    plain-language prompt -> ICP & queries -> multi-provider fan-out (Exa + Apify + Google Places
+    + Overpass) -> automatic DuckDuckGo fallback if sparse -> dedupe/rank -> persist with provenance.
+    """
+    orch = run_discovery_orchestrator(
+        payload.prompt,
+        requested_provider=payload.provider,
+        company_website_url=payload.company_website_url,
+        limit_per_query=payload.limit_per_query,
+        campaign_id=str(payload.campaign_id) if payload.campaign_id else None,
+    )
+    if orch["research_tokens"] > 0 or orch["research_cost_inr"] > 0:
+        db.add(
+            ProviderUsage(
+                provider_name=orch["research_provider"],
+                operation="nl_discovery_plan",
+                campaign_id=payload.campaign_id,
+                units_consumed=float(orch["research_tokens"]),
+                estimated_cost=orch["research_cost_inr"],
+                currency="INR",
+            )
+        )
+
+    total_created = 0
+    total_dups = max(0, orch["raw_count"] - len(orch["records"]))
+    for rec in orch["records"]:
+        url = normalize_url(rec.get("website_url") or "")
+        domain = extract_domain(url)
+        if _find_duplicate_lead(db, rec["business_name"], domain, rec.get("phone") or "", rec.get("city") or orch["primary_city"]):
+            total_dups += 1
+            continue
+        opp, brk = calculate_opportunity_score(
+            specialty=rec.get("specialty") or orch["primary_specialty"],
+            city=rec.get("city") or orch["primary_city"],
+            website_url=url,
+            has_email=bool(rec.get("email")),
+            has_phone=bool(rec.get("phone")),
+        )
+        lead = Lead(
+            business_name=rec["business_name"],
+            normalized_name=normalize_business_name(rec["business_name"]),
+            business_type=rec.get("business_type", "clinic"),
+            specialty=rec.get("specialty") or orch["primary_specialty"],
+            city=rec.get("city") or orch["primary_city"],
+            state=rec.get("state", ""),
+            country=rec.get("country", "India"),
+            address=rec.get("address", ""),
+            phone=rec.get("phone", ""),
+            email=rec.get("email", ""),
+            website_url=url,
+            website_domain=domain,
+            source=rec.get("provider", "openstreetmap"),
+            status=LeadStatus.DISCOVERED.value,
+            opportunity_score=opp,
+            score_breakdown=brk,
+            confidence_score=0.65,
+        )
+        db.add(lead)
+        db.flush()
+        db.add(LeadSource(
+            lead_id=lead.id,
+            provider=rec.get("provider", "openstreetmap"),
+            external_id=rec.get("external_id") or f"{rec.get('provider', 'auto')}-{lead.id}",
+            source_url=rec.get("source_url", ""),
+            raw_reference=rec.get("raw_reference") or {},
+        ))
+        total_created += 1
+
+    providers_label = ",".join(orch["providers_used"]) or payload.provider
+    job = DiscoveryJob(
+        provider=providers_label[:80],
+        query=payload.prompt[:200],
+        location=orch["primary_city"],
+        specialty=orch["primary_specialty"],
+        limit_count=payload.limit_per_query * max(1, len(orch["queries_executed"])),
+        status="completed",
+        discovered_count=orch["raw_count"],
+        created_count=total_created,
+        duplicate_count=total_dups,
+        campaign_id=payload.campaign_id,
+    )
+    db.add(job)
+    db.add(AuditLog(
+        actor_email=user.email,
+        action="discovery.nl_search",
+        resource_type="discovery_job",
+        details={"prompt": payload.prompt[:160], "providers": orch["providers_used"], "created": total_created},
+    ))
+    db.commit()
+    db.refresh(job)
+    return success_response({
+        "job_id": str(job.id),
+        "provider": providers_label,
+        "providers_used": orch["providers_used"],
+        "fallback_triggered": orch["fallback_triggered"],
+        "plan": orch["plan"],
+        "model": orch["model"],
+        "queries_executed": orch["queries_executed"],
+        "discovered_count": orch["raw_count"],
+        "created_count": total_created,
+        "duplicate_count": total_dups,
+    })
+
+
 @router.get("/discovery/jobs")
 def list_discovery_jobs(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     jobs = db.scalars(select(DiscoveryJob).order_by(DiscoveryJob.created_at.desc()).limit(30)).all()
@@ -549,10 +738,12 @@ def run_lead_research(lead_id: UUID, db: Session = Depends(get_db), user: User =
     gw = ModelGateway(
         default_provider=settings.default_ai_provider,
         api_keys={
+            "openai": settings.openai_api_key,
             "gemini": settings.gemini_api_key,
             "groq": settings.groq_api_key,
             "openrouter": settings.openrouter_api_key,
         },
+        openai_model=settings.openai_model,
     )
     res = gw.summarize_prospect(lead.business_name, lead.specialty, lead.city, lead.audit_score)
     db.add(ProviderUsage(

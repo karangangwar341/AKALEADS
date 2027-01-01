@@ -8,11 +8,13 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ai.graphs.prospect_pipeline import resume_prospect_graph
 from core.enums import ApprovalStatus, LeadStatus, MessageDirection, MessageStatus
 from core.exceptions import ConflictError, NotFoundError, PolicyViolationError
 from core.responses import success_response
 from database.models import (
     Activity,
+    AgentRun,
     Approval,
     ApprovalEvent,
     AuditLog,
@@ -95,6 +97,20 @@ def get_approval(approval_id: UUID, db: Session = Depends(get_db), _: User = Dep
     return success_response(_serialize_approval(appr, db))
 
 
+def _find_waiting_run_thread_id(db: Session, approval: Approval) -> str | None:
+    runs = db.scalars(
+        select(AgentRun).where(
+            AgentRun.lead_id == approval.lead_id,
+            AgentRun.status == "waiting_approval",
+        ).order_by(AgentRun.created_at.desc())
+    ).all()
+    for r in runs:
+        summary = r.output_summary or {}
+        if summary.get("approval_id") == str(approval.id):
+            return str(summary.get("checkpoint_thread_id") or r.id)
+    return None
+
+
 @router.post("/approvals/{approval_id}/approve")
 def approve_message(
     approval_id: UUID,
@@ -171,10 +187,24 @@ def approve_message(
     db.add(Activity(lead_id=appr.lead_id, activity_type="approval", summary=f"Outreach approved by {user.full_name} (hash {final_hash[:10]}).", actor_name=user.full_name))
     db.add(AuditLog(actor_email=user.email, action="approval.approved", resource_type="approval", resource_id=str(appr.id), details={"content_hash": final_hash}))
     db.commit()
+
+    thread_id = _find_waiting_run_thread_id(db, appr)
+    resume_info = None
+    if thread_id:
+        resume_info = resume_prospect_graph(
+            db,
+            thread_id=thread_id,
+            decision="approved",
+            actor_email=user.email,
+            note=payload.note.strip(),
+        )
+
     db.refresh(appr)
     result = _serialize_approval(appr, db)
     result["message_id"] = str(msg.id)
     result["conversation_id"] = str(conv.id)
+    if resume_info is not None:
+        result["langgraph_resume"] = resume_info
     return success_response(result)
 
 
@@ -207,5 +237,20 @@ def reject_message(
         lead.status = LeadStatus.REJECTED.value
     db.add(AuditLog(actor_email=user.email, action="approval.rejected", resource_type="approval", resource_id=str(appr.id)))
     db.commit()
+
+    thread_id = _find_waiting_run_thread_id(db, appr)
+    resume_info = None
+    if thread_id:
+        resume_info = resume_prospect_graph(
+            db,
+            thread_id=thread_id,
+            decision="rejected",
+            actor_email=user.email,
+            note=payload.note.strip(),
+        )
+
     db.refresh(appr)
-    return success_response(_serialize_approval(appr, db))
+    result = _serialize_approval(appr, db)
+    if resume_info is not None:
+        result["langgraph_resume"] = resume_info
+    return success_response(result)

@@ -8,13 +8,26 @@ from config import get_settings
 
 settings = get_settings()
 
-connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
-engine = create_engine(
-    settings.database_url,
-    connect_args=connect_args,
-    pool_pre_ping=True,
-    future=True,
-)
+if settings.database_url.startswith("sqlite"):
+    engine = create_engine(
+        settings.database_url,
+        connect_args={"check_same_thread": False},
+        pool_pre_ping=True,
+        future=True,
+    )
+else:
+    pg_args = {"connect_timeout": 15}
+    if "pooler" in settings.database_url or "neon.tech" in settings.database_url:
+        pg_args["prepare_threshold"] = None
+    engine = create_engine(
+        settings.database_url,
+        connect_args=pg_args,
+        pool_size=5,
+        max_overflow=5,
+        pool_recycle=300,
+        pool_pre_ping=True,
+        future=True,
+    )
 
 if settings.database_url.startswith("sqlite"):
     @event.listens_for(engine, "connect")

@@ -1,7 +1,7 @@
-# Replace growth.akainnovations.in with your production domain.
-# Only Caddy should be publicly exposed (ports 80/443). Keep Postgres & Redis private.
+# Production reverse proxy for AKA Growth Engine.
+# Only Caddy should be publicly exposed (ports 80/443). Keep API, Web, Postgres & Redis private.
 
-growth.akainnovations.in {
+admin.akainnovations.com {
     encode gzip zstd
 
     header {

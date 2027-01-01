@@ -8,6 +8,7 @@ import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 export default function AgentsPage() {
   const [runs, setRuns] = useState<any[]>([]);
   const [prompts, setPrompts] = useState<any[]>([]);
+  const [graph, setGraph] = useState<any | null>(null);
   const [showNew, setShowNew] = useState(false);
   const [notice, setNotice] = useState("");
   const [form, setForm] = useState({
@@ -19,8 +20,12 @@ export default function AgentsPage() {
   });
 
   const load = () =>
-    Promise.all([apiFetch<any[]>("/agents/runs"), apiFetch<any[]>("/agents/prompts")])
-      .then(([r, p]) => { setRuns(r); setPrompts(p); })
+    Promise.all([
+      apiFetch<any[]>("/agents/runs"),
+      apiFetch<any[]>("/agents/prompts"),
+      apiFetch<any>("/agents/graph"),
+    ])
+      .then(([r, p, g]) => { setRuns(r); setPrompts(p); setGraph(g); })
       .catch(() => {});
 
   useEffect(() => { load(); }, []);
@@ -64,6 +69,47 @@ export default function AgentsPage() {
 
       {notice && <div className="mb-4 rounded-md bg-brand-50 border border-teal-200 px-3 py-2 text-xs text-brand-800">{notice}</div>}
 
+      {graph && (
+        <div className="card p-4 mb-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">LangGraph Runtime Topology</h2>
+              <p className="text-xs text-slate-500">
+                Engine: <span className="font-mono text-slate-700">{graph.engine}</span> · Checkpointer:{" "}
+                <span className="font-mono text-emerald-700">{graph.checkpointer}</span> ·{" "}
+                {(graph.nodes || []).length} nodes, {(graph.edges || []).length} edges
+              </p>
+            </div>
+            <StatusBadge value="active" />
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {(graph.nodes || [])
+              .filter((n: string) => !n.startsWith("__"))
+              .map((n: string) => (
+                <span key={n} className="text-[11px] font-mono bg-slate-100 text-slate-700 border border-slate-200 px-2 py-0.5 rounded">
+                  {n}
+                </span>
+              ))}
+          </div>
+          {(graph.subgraphs || []).map((sg: any) => (
+            <div key={sg.graph_name} className="mt-3 pt-3 border-t border-slate-100">
+              <div className="text-xs font-semibold text-slate-700 mb-1.5">
+                {formatLabel(sg.graph_name)} ({(sg.nodes || []).length} nodes, {(sg.edges || []).length} edges)
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(sg.nodes || [])
+                  .filter((n: string) => !n.startsWith("__"))
+                  .map((n: string) => (
+                    <span key={n} className="text-[11px] font-mono bg-brand-50 text-brand-800 border border-teal-200 px-2 py-0.5 rounded">
+                      {n}
+                    </span>
+                  ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {showNew && (
         <form onSubmit={createDraft} className="card p-4 mb-5 grid grid-cols-1 md:grid-cols-3 gap-3">
           <div>
@@ -78,6 +124,7 @@ export default function AgentsPage() {
             <label className="label">Model preference</label>
             <select className="input" value={form.model_preference} onChange={(e) => setForm({ ...form, model_preference: e.target.value })}>
               <option value="local">local</option>
+              <option value="openai">openai</option>
               <option value="gemini">gemini</option>
               <option value="groq">groq</option>
               <option value="openrouter">openrouter</option>

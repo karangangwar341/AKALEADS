@@ -104,7 +104,12 @@ async def test_multi_page_audit_with_pagespeed_mock():
         patch("integrations.crawling.auditor._fetch_html_safe", side_effect=_fake_fetch),
         patch("integrations.crawling.auditor.fetch_pagespeed_metrics", new=AsyncMock(return_value=fake_psi)),
     ):
-        result = await run_website_audit("https://clinic.example/", max_pages=3, pagespeed_api_key="test-key")
+        result = await run_website_audit(
+            "https://clinic.example/",
+            max_pages=3,
+            pagespeed_api_key="test-key",
+            use_browser_fallback=False,
+        )
 
     assert result.status == "completed"
     assert result.pages_crawled == 2
@@ -127,6 +132,14 @@ def test_model_gateway_gemini_and_groq_and_pricing():
         "recommended_service": "Healthcare Website Redesign",
         "key_opportunities": ["Add appointment booking CTA", "Add mobile viewport meta tag"],
     })
+
+    gw_openai = ModelGateway(default_provider="openai", api_keys={"openai": "fake-key"}, openai_model="gpt-4o-mini")
+    with patch.object(gw_openai, "_call_openai_compat", return_value=(structured_json, 220, 90, "gpt-4o-mini")):
+        out_oai = gw_openai.summarize_prospect("Gomti Clinic", "dermatology", "Lucknow", 58.0, ["Missing viewport"])
+    assert out_oai.provider == "openai"
+    assert out_oai.model == "gpt-4o-mini"
+    assert out_oai.fallback_used is False
+    assert out_oai.estimated_cost_inr > 0
 
     gw_gemini = ModelGateway(default_provider="gemini", api_keys={"gemini": "fake-key"})
     with patch.object(gw_gemini, "_call_gemini", return_value=(structured_json, 200, 80, "gemini-2.0-flash")):
@@ -188,7 +201,7 @@ def test_phase2_api_endpoints():
         ai = c.get("/api/v1/ai/providers", headers=headers)
         assert ai.status_code == 200
         names = {p["provider"] for p in ai.json()["data"]["providers"]}
-        assert {"local", "gemini", "groq", "openrouter"}.issubset(names)
+        assert {"local", "openai", "gemini", "groq", "openrouter"}.issubset(names)
 
         # Audit report endpoint (404 on unknown, 200 HTML on seeded audit)
         assert c.get(f"/api/v1/audits/{uuid4()}/report", headers=headers).status_code == 404

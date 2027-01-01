@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import InvalidTokenError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from config import get_settings
 from core.exceptions import PolicyViolationError, UnauthorizedError
 from database.models import User, UserSession
 from database.session import get_db
@@ -16,14 +17,29 @@ from security.auth import decode_access_token
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
+def extract_auth_token(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None,
+) -> str | None:
+    if credentials is not None and credentials.credentials:
+        return credentials.credentials
+    settings = get_settings()
+    cookie_token = request.cookies.get(settings.auth_cookie_name)
+    if cookie_token:
+        return cookie_token.strip()
+    return None
+
+
 def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ) -> User:
-    if credentials is None or not credentials.credentials:
-        raise UnauthorizedError("Missing bearer authentication token")
+    token = extract_auth_token(request, credentials)
+    if not token:
+        raise UnauthorizedError("Missing authentication token")
     try:
-        payload = decode_access_token(credentials.credentials)
+        payload = decode_access_token(token)
         user_id = UUID(str(payload["sub"]))
         jti = str(payload.get("jti") or "").strip()
     except (InvalidTokenError, KeyError, ValueError) as exc:

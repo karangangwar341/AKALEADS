@@ -12,24 +12,38 @@ class Settings(BaseSettings):
     api_prefix: str = "/api/v1"
     secret_key: str = "dev-secret-key-change-in-production-32bytes"
     access_token_expire_minutes: int = 60 * 12
+    auth_cookie_name: str = "aka_access_token"
+    auth_cookie_secure: bool | None = None
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
     database_url: str = "sqlite:///./aka_growth_engine.db"
     redis_url: str = "redis://localhost:6379/0"
+    celery_broker_url: str = ""
 
+    openai_api_key: str = ""
+    openai_model: str = "gpt-4o-mini"
     gemini_api_key: str = ""
     groq_api_key: str = ""
     openrouter_api_key: str = ""
     default_ai_provider: str = "local"
+    ai_enable_llm_outreach: bool = True
+    ai_enable_llm_reply_fallback: bool = True
 
     google_places_api_key: str = ""
+    exa_api_key: str = ""
+    apify_api_key: str = ""
+    apify_google_maps_actor: str = "compass/crawler-google-places"
+    search_enable_ddgs: bool = True
     pagespeed_api_key: str = ""
     crawl_timeout_seconds: int = 12
     crawl_max_bytes: int = 2_000_000
+    crawl_use_browser_fallback: bool = True
+    crawl_browser_timeout_ms: int = 20000
 
     email_provider: str = "console"
     email_from_address: str = "outreach@akainnovations.example"
     email_webhook_secret: str = "dev-webhook-secret"
+    resend_webhook_secret: str = ""
     resend_api_key: str = ""
     outbound_enforce_quiet_hours: bool = False
     outbound_start_hour_ist: int = 9
