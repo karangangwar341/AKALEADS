@@ -49,6 +49,22 @@ export function clearAuth(): void {
   window.localStorage.removeItem(USER_KEY);
 }
 
+type LoadingListener = (activeCount: number) => void;
+let _inFlightCount = 0;
+const _loadingListeners = new Set<LoadingListener>();
+
+function _notifyLoading(): void {
+  _loadingListeners.forEach((fn) => fn(_inFlightCount));
+}
+
+export function subscribeApiLoading(listener: LoadingListener): () => void {
+  _loadingListeners.add(listener);
+  listener(_inFlightCount);
+  return () => {
+    _loadingListeners.delete(listener);
+  };
+}
+
 export async function apiFetch<T = any>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getToken();
   const headers = new Headers(init.headers || {});
@@ -58,18 +74,25 @@ export async function apiFetch<T = any>(path: string, init: RequestInit = {}): P
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
   }
-  const resp = await fetch(`${API_BASE}${path}`, { ...init, headers, credentials: "include" });
-  const json = await resp.json().catch(() => ({}));
-  if (resp.status === 401 && typeof window !== "undefined" && !path.startsWith("/auth/login")) {
-    clearAuth();
-    window.location.replace("/login");
-    throw new Error("Session expired. Please sign in again.");
+  _inFlightCount += 1;
+  _notifyLoading();
+  try {
+    const resp = await fetch(`${API_BASE}${path}`, { ...init, headers, credentials: "include" });
+    const json = await resp.json().catch(() => ({}));
+    if (resp.status === 401 && typeof window !== "undefined" && !path.startsWith("/auth/login")) {
+      clearAuth();
+      window.location.replace("/login");
+      throw new Error("Session expired. Please sign in again.");
+    }
+    if (!resp.ok || json.success === false) {
+      const msg = json?.error?.message || `Request failed (${resp.status})`;
+      throw new Error(msg);
+    }
+    return json.data as T;
+  } finally {
+    _inFlightCount = Math.max(0, _inFlightCount - 1);
+    _notifyLoading();
   }
-  if (!resp.ok || json.success === false) {
-    const msg = json?.error?.message || `Request failed (${resp.status})`;
-    throw new Error(msg);
-  }
-  return json.data as T;
 }
 
 export function formatINR(value: number | null | undefined): string {

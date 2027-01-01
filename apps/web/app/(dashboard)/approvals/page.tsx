@@ -12,13 +12,19 @@ export default function ApprovalsPage() {
   const [body, setBody] = useState("");
   const [note, setNote] = useState("");
   const [msg, setMsg] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [busyAction, setBusyAction] = useState<"" | "approve" | "reject" | "send">("");
   const [dispatchedIds, setDispatchedIds] = useState<string[]>([]);
 
   const load = async () => {
-    const data = await apiFetch<any[]>("/approvals");
-    setItems(data);
-    if (data.length > 0 && !selected) {
-      pick(data[0]);
+    try {
+      const data = await apiFetch<any[]>("/approvals");
+      setItems(data);
+      if (data.length > 0 && !selected) {
+        pick(data[0]);
+      }
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -32,8 +38,9 @@ export default function ApprovalsPage() {
   useEffect(() => { load().catch(() => {}); }, []);
 
   const handleApprove = async () => {
-    if (!selected) return;
+    if (!selected || busyAction) return;
     setMsg("");
+    setBusyAction("approve");
     try {
       const res = await apiFetch<any>(`/approvals/${selected.id}/approve`, {
         method: "POST",
@@ -49,12 +56,15 @@ export default function ApprovalsPage() {
       setSelected(res);
     } catch (e: any) {
       setMsg(e.message);
+    } finally {
+      setBusyAction("");
     }
   };
 
   const handleReject = async () => {
-    if (!selected) return;
+    if (!selected || busyAction) return;
     setMsg("");
+    setBusyAction("reject");
     try {
       await apiFetch(`/approvals/${selected.id}/reject`, {
         method: "POST",
@@ -64,17 +74,22 @@ export default function ApprovalsPage() {
       await load();
     } catch (e: any) {
       setMsg(e.message);
+    } finally {
+      setBusyAction("");
     }
   };
 
   const handleSend = async () => {
-    if (!selected?.message_id) return;
+    if (!selected?.message_id || busyAction) return;
+    setBusyAction("send");
     try {
       const res = await apiFetch<any>(`/messages/${selected.message_id}/send`, { method: "POST" });
       setDispatchedIds((prev) => [...prev, selected.message_id]);
       setMsg(`Dispatched via safe adapter (${res.provider_message_id}).`);
     } catch (e: any) {
       setMsg(e.message);
+    } finally {
+      setBusyAction("");
     }
   };
 
@@ -89,7 +104,22 @@ export default function ApprovalsPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="card divide-y divide-slate-100 h-fit">
-          <div className="px-4 py-3 text-xs font-semibold uppercase text-slate-500">Queue ({items.length})</div>
+          <div className="px-4 py-3 text-xs font-semibold uppercase text-slate-500">
+            Queue ({loading ? "…" : items.length})
+          </div>
+          {loading && (
+            <div className="p-4 space-y-3 animate-pulse">
+              {[...Array(4)].map((_, i) => (
+                <div key={i} className="space-y-1.5">
+                  <div className="h-4 w-3/4 rounded bg-slate-200/80" />
+                  <div className="h-3 w-1/2 rounded bg-slate-200/50" />
+                </div>
+              ))}
+            </div>
+          )}
+          {!loading && items.length === 0 && (
+            <div className="px-4 py-6 text-xs text-slate-500 text-center">No approvals in queue.</div>
+          )}
           {items.map((a) => (
             <button
               key={a.id}
@@ -162,11 +192,11 @@ export default function ApprovalsPage() {
                 <div className="space-y-3 pt-2 border-t border-slate-100">
                   <input className="input" placeholder="Optional reviewer note..." value={note} onChange={(e) => setNote(e.target.value)} />
                   <div className="flex gap-2">
-                    <button onClick={handleApprove} className="btn-primary">
-                      <Check className="h-4 w-4" /> Approve Version
+                    <button onClick={handleApprove} disabled={!!busyAction} className="btn-primary">
+                      <Check className="h-4 w-4" /> {busyAction === "approve" ? "Approving…" : "Approve Version"}
                     </button>
-                    <button onClick={handleReject} className="btn-secondary text-red-700 border-red-200 hover:bg-red-50">
-                      <X className="h-4 w-4" /> Reject
+                    <button onClick={handleReject} disabled={!!busyAction} className="btn-secondary text-red-700 border-red-200 hover:bg-red-50">
+                      <X className="h-4 w-4" /> {busyAction === "reject" ? "Rejecting…" : "Reject"}
                     </button>
                   </div>
                 </div>
@@ -178,8 +208,8 @@ export default function ApprovalsPage() {
                         <Check className="h-4 w-4" /> Dispatched safely
                       </span>
                     ) : (
-                      <button onClick={handleSend} className="btn-primary">
-                        <Send className="h-4 w-4" /> Dispatch Approved Message
+                      <button onClick={handleSend} disabled={!!busyAction} className="btn-primary">
+                        <Send className="h-4 w-4" /> {busyAction === "send" ? "Sending…" : "Dispatch Approved Message"}
                       </button>
                     )}
                   </div>

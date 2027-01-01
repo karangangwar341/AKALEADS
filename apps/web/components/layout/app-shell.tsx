@@ -29,7 +29,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { apiFetch, clearAuth, getStoredUser, type AuthUser } from "@/lib/api";
+import { apiFetch, clearAuth, getStoredUser, subscribeApiLoading, type AuthUser } from "@/lib/api";
 
 const NAV_GROUPS = [
   {
@@ -68,12 +68,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [ready, setReady] = useState(false);
+  const [slowBoot, setSlowBoot] = useState(false);
+  const [apiBusy, setApiBusy] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">("light");
 
   useEffect(() => {
+    return subscribeApiLoading((count) => setApiBusy(count > 0));
+  }, []);
+
+  useEffect(() => {
     let active = true;
+    const slowTimer = window.setTimeout(() => {
+      if (active) setSlowBoot(true);
+    }, 2500);
     const cached = getStoredUser();
     if (cached) setUser(cached);
     apiFetch<AuthUser>("/users/me")
@@ -86,6 +95,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         if (!active) return;
         clearAuth();
         router.replace("/login");
+      })
+      .finally(() => {
+        window.clearTimeout(slowTimer);
       });
     const savedTheme = localStorage.getItem("theme");
     const systemPrefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
@@ -98,6 +110,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
     return () => {
       active = false;
+      window.clearTimeout(slowTimer);
     };
   }, [router]);
 
@@ -133,6 +146,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <p className="text-xs font-bold uppercase tracking-widest text-muted">
             Loading AKA Growth Engine...
           </p>
+          {slowBoot && (
+            <p className="text-[11px] text-slate-500 max-w-xs text-center">
+              Waking up the API server — first load after idle can take ~30 seconds.
+            </p>
+          )}
         </div>
       </div>
     );
@@ -247,7 +265,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           }`}
         >
           <a
-            href={process.env.NEXT_PUBLIC_CMS_URL || "http://localhost:3001/admin"}
+            href={
+              process.env.NEXT_PUBLIC_CMS_URL ||
+              (process.env.NODE_ENV === "production"
+                ? "https://akainnovations.com/admin"
+                : "http://localhost:3001/admin")
+            }
             target="_blank"
             rel="noopener noreferrer"
             title={isCollapsed ? "Website CMS Portal" : undefined}
@@ -275,6 +298,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen h-screen flex bg-dashboard-mesh relative overflow-hidden">
+      {/* Global in-flight API progress bar */}
+      {apiBusy && (
+        <div
+          role="status"
+          aria-live="polite"
+          aria-label="Syncing with server"
+          className="fixed top-0 left-0 right-0 z-[100] h-0.5 bg-emerald-500/20 overflow-hidden pointer-events-none"
+        >
+          <div className="h-full w-1/3 bg-emerald-500 animate-[pulse_1s_ease-in-out_infinite] rounded-full mx-auto" />
+        </div>
+      )}
+      {apiBusy && (
+        <div className="fixed bottom-4 right-4 z-[100] inline-flex items-center gap-2 rounded-full bg-slate-900/90 text-white px-3 py-1.5 text-[11px] font-medium shadow-lg pointer-events-none">
+          <span className="h-3 w-3 rounded-full border-2 border-emerald-400 border-t-transparent animate-spin" />
+          Syncing…
+        </div>
+      )}
       {/* Desktop Collapsible Sidebar */}
       <div
         className={`hidden lg:flex relative shrink-0 h-full overflow-visible transition-all duration-300 z-[60] ${
