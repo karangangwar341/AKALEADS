@@ -159,13 +159,15 @@ def search_business_signals(
     city: str,
     specialty: str = "",
     *,
-    max_results: int = 3,
+    max_results: int = 5,
 ) -> list[dict[str, str]]:
-    """Fetch public web snippets (branches, doctors, reviews/mentions) for AI research context."""
+    """Fetch public web snippets (services, branches, leadership, reviews/mentions) for AI research."""
     if not business_name.strip():
         return []
     spec_hint = specialty.replace("_", " ").strip()
-    query = f"{business_name.strip()} {spec_hint} {city.strip()} clinic doctor"
+    if spec_hint.lower() in {"general", "other"}:
+        spec_hint = ""
+    query = f"{business_name.strip()} {spec_hint} {city.strip()}".strip()
     return search_web(query, max_results=max_results)
 
 

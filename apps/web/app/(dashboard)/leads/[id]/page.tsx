@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, Globe, Sparkles } from "lucide-react";
+import { ArrowLeft, CheckCircle2, ExternalLink, Globe, Plus, Sparkles, Trash2 } from "lucide-react";
 import { apiFetch, formatLabel } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 
@@ -20,6 +20,15 @@ export default function LeadDetailPage() {
   const [note, setNote] = useState("");
   const [newNoteBody, setNewNoteBody] = useState("");
   const [tagInput, setTagInput] = useState("");
+  const [showAddContact, setShowAddContact] = useState(false);
+  const [contactForm, setContactForm] = useState({
+    full_name: "",
+    role_title: "",
+    email: "",
+    phone: "",
+    is_primary: false,
+    verified: false,
+  });
 
   const load = async () => {
     const [d, u, c] = await Promise.all([
@@ -84,13 +93,55 @@ export default function LeadDetailPage() {
     load().catch((e) => setNote(e.message));
   }, [id]);
 
+  const addContact = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setNote("");
+    try {
+      await apiFetch(`/leads/${id}/contacts`, {
+        method: "POST",
+        body: JSON.stringify(contactForm),
+      });
+      setContactForm({ full_name: "", role_title: "", email: "", phone: "", is_primary: false, verified: false });
+      setShowAddContact(false);
+      setNote("Contact saved.");
+      await load();
+    } catch (e: any) {
+      setNote(e.message);
+    }
+  };
+
+  const toggleContactVerified = async (c: any) => {
+    try {
+      await apiFetch(`/leads/${id}/contacts/${c.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ verified: !c.verified }),
+      });
+      await load();
+    } catch (e: any) {
+      setNote(e.message);
+    }
+  };
+
+  const deleteContact = async (contactId: string) => {
+    try {
+      await apiFetch(`/leads/${id}/contacts/${contactId}`, { method: "DELETE" });
+      setNote("Contact removed.");
+      await load();
+    } catch (e: any) {
+      setNote(e.message);
+    }
+  };
+
   const runResearch = async () => {
     setBusy(true);
     setNote("");
     try {
-      await apiFetch(`/leads/${id}/research`, { method: "POST" });
-      setNote("Research profile and explainable opportunity score refreshed.");
+      const res = await apiFetch<any>(`/leads/${id}/research`, { method: "POST" });
+      setNote(
+        `Detailed research dossier refreshed${res?.contacts_added ? ` · ${res.contacts_added} public contact(s) added` : ""}.`
+      );
       await load();
+      setTab("Research");
     } catch (e: any) {
       setNote(e.message);
     } finally {
@@ -291,37 +342,250 @@ export default function LeadDetailPage() {
       )}
 
       {tab === "Contacts" && (
-        <div className="card overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600 uppercase">
-              <tr><th className="px-4 py-2.5">Name</th><th className="px-4 py-2.5">Role</th><th className="px-4 py-2.5">Email</th><th className="px-4 py-2.5">Phone</th><th className="px-4 py-2.5">Verified</th></tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {(lead.contacts || []).map((c: any) => (
-                <tr key={c.id}><td className="px-4 py-2.5 font-medium">{c.full_name}</td><td className="px-4 py-2.5 text-slate-600">{c.role_title}</td><td className="px-4 py-2.5">{c.email || "—"}</td><td className="px-4 py-2.5">{c.phone || "—"}</td><td className="px-4 py-2.5">{c.verified ? "Verified" : "Unverified"}</td></tr>
-              ))}
-              {(!lead.contacts || lead.contacts.length === 0) && <tr><td colSpan={5} className="px-4 py-6 text-center text-slate-500">No contacts linked yet.</td></tr>}
-            </tbody>
-          </table>
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-slate-500">
+              Store decision-makers and outreach contacts (owners, founders, principals, doctors, managers, pharmacists, or public enquiry desks).
+            </p>
+            <button type="button" onClick={() => setShowAddContact((v) => !v)} className="btn-primary text-xs py-1.5 px-3">
+              <Plus className="h-3.5 w-3.5" /> Add Contact
+            </button>
+          </div>
+
+          {showAddContact && (
+            <form onSubmit={addContact} className="card p-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="label">Full name *</label>
+                <input className="input" required value={contactForm.full_name} onChange={(e) => setContactForm({ ...contactForm, full_name: e.target.value })} placeholder="e.g. Dr. Asma Parveen / Rajesh Sharma" />
+              </div>
+              <div>
+                <label className="label">Role / Title</label>
+                <input className="input" value={contactForm.role_title} onChange={(e) => setContactForm({ ...contactForm, role_title: e.target.value })} placeholder="e.g. Owner, Principal, Manager, Reception" />
+              </div>
+              <div>
+                <label className="label">Email</label>
+                <input className="input" type="email" value={contactForm.email} onChange={(e) => setContactForm({ ...contactForm, email: e.target.value })} placeholder="contact@domain.com" />
+              </div>
+              <div>
+                <label className="label">Phone</label>
+                <input className="input" value={contactForm.phone} onChange={(e) => setContactForm({ ...contactForm, phone: e.target.value })} placeholder="+91-..." />
+              </div>
+              <div className="flex items-center gap-4 text-xs text-slate-600">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" checked={contactForm.is_primary} onChange={(e) => setContactForm({ ...contactForm, is_primary: e.target.checked })} />
+                  Primary contact
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" checked={contactForm.verified} onChange={(e) => setContactForm({ ...contactForm, verified: e.target.checked })} />
+                  Verified
+                </label>
+              </div>
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setShowAddContact(false)} className="btn-secondary text-xs">Cancel</button>
+                <button type="submit" className="btn-primary text-xs">Save Contact</button>
+              </div>
+            </form>
+          )}
+
+          <div className="card overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600 uppercase">
+                <tr>
+                  <th className="px-4 py-2.5">Name</th>
+                  <th className="px-4 py-2.5">Role</th>
+                  <th className="px-4 py-2.5">Email</th>
+                  <th className="px-4 py-2.5">Phone</th>
+                  <th className="px-4 py-2.5">Source</th>
+                  <th className="px-4 py-2.5">Status</th>
+                  <th className="px-4 py-2.5 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {(lead.contacts || []).map((c: any) => (
+                  <tr key={c.id}>
+                    <td className="px-4 py-2.5 font-medium">
+                      {c.full_name}
+                      {c.is_primary && (
+                        <span className="ml-1.5 text-[10px] rounded bg-brand-50 border border-teal-200 px-1.5 py-0.5 text-brand-700">Primary</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-2.5 text-slate-600">{c.role_title || "—"}</td>
+                    <td className="px-4 py-2.5">{c.email || "—"}</td>
+                    <td className="px-4 py-2.5">{c.phone || "—"}</td>
+                    <td className="px-4 py-2.5 text-xs text-slate-500">{formatLabel(c.source || "manual")}</td>
+                    <td className="px-4 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleContactVerified(c)}
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border ${
+                          c.verified
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            : "bg-slate-50 text-slate-600 border-slate-200 hover:border-emerald-300"
+                        }`}
+                      >
+                        <CheckCircle2 className="h-3 w-3" />
+                        {c.verified ? "Verified" : "Unverified"}
+                      </button>
+                    </td>
+                    <td className="px-4 py-2.5 text-right">
+                      <button type="button" onClick={() => deleteContact(c.id)} className="text-slate-400 hover:text-rose-600 p-1" title="Remove contact">
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {(!lead.contacts || lead.contacts.length === 0) && (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-6 text-center text-slate-500">
+                      No contacts linked yet. Add a decision-maker above, or run Research / Audit Website to surface publicly listed contact emails automatically.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
-      {tab === "Research" && (
-        <div className="space-y-3">
-          {(lead.research_findings || []).map((f: any) => (
-            <div key={f.id} className="card p-4">
-              <div className="flex items-center justify-between mb-1">
-                <span className="text-xs font-medium uppercase text-slate-500">{formatLabel(f.category)} · {f.fact_type}</span>
-                <span className="text-xs text-slate-500">Confidence {Math.round((f.confidence || 0) * 100)}%</span>
-              </div>
-              <p className="text-sm text-slate-800">{f.finding}</p>
+      {tab === "Research" && (() => {
+        const latestRun = (lead.research_runs || [])[0];
+        const dp = latestRun?.digital_presence || {};
+        const report = dp?.report || null;
+        const psi = dp?.pagespeed || {};
+        const webSignals = dp?.web_signals || [];
+
+        return (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs text-slate-500">
+                Deep intelligence combines audit findings, Google Lighthouse metrics, and public web mentions — strictly grounded in observed evidence.
+              </p>
+              <button type="button" onClick={runResearch} disabled={busy} className="btn-secondary text-xs py-1.5 px-3 shrink-0">
+                <Sparkles className="h-3.5 w-3.5" /> {busy ? "Researching…" : "Run Detailed Research"}
+              </button>
             </div>
-          ))}
-          {(!lead.research_findings || lead.research_findings.length === 0) && (
-            <div className="card p-6 text-center text-sm text-slate-500">No research findings yet. Click &ldquo;Run Research&rdquo; above.</div>
-          )}
-        </div>
-      )}
+
+            {report && (
+              <>
+                <div className="card p-4 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold text-slate-900">Executive Summary</h2>
+                    <span className="text-[11px] text-slate-500">
+                      Model: <span className="font-mono">{latestRun.model_used}</span> · Confidence {Math.round((latestRun.confidence || 0) * 100)}%
+                    </span>
+                  </div>
+                  <p className="text-sm text-slate-700 leading-relaxed">{report.executive_summary}</p>
+                  <p className="text-xs text-slate-600">{report.business_overview}</p>
+                  <div className="pt-2 border-t border-slate-100 text-xs">
+                    <span className="text-slate-500">Recommended Offering: </span>
+                    <span className="font-semibold text-brand-700">{report.recommended_service}</span>
+                  </div>
+                </div>
+
+                <div className="card p-4 space-y-3">
+                  <h2 className="text-sm font-semibold text-slate-900">Digital Presence Snapshot</h2>
+                  <p className="text-xs text-slate-600">{report.digital_presence_assessment}</p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2.5 text-xs">
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5">
+                      <div className="text-slate-500">Audit Score</div>
+                      <div className="font-semibold text-slate-900 mt-0.5 tabular-nums">{dp.audit_score ?? "—"}</div>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5">
+                      <div className="text-slate-500">LH Perf</div>
+                      <div className="font-semibold text-slate-900 mt-0.5 tabular-nums">{psi.performance_score ?? "—"}</div>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5">
+                      <div className="text-slate-500">Mobile LCP</div>
+                      <div className="font-semibold text-slate-900 mt-0.5 tabular-nums">{psi.lcp_ms != null ? `${(psi.lcp_ms / 1000).toFixed(2)}s` : "—"}</div>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5">
+                      <div className="text-slate-500">HTML / Scripts</div>
+                      <div className="font-semibold text-slate-900 mt-0.5 tabular-nums">{dp.html_kb ? `${dp.html_kb} KB` : "—"} / {dp.script_count ?? "—"}</div>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5">
+                      <div className="text-slate-500">WhatsApp CTA</div>
+                      <div className="font-semibold text-slate-900 mt-0.5">{dp.has_whatsapp_cta == null ? "—" : dp.has_whatsapp_cta ? "Yes" : "No"}</div>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5">
+                      <div className="text-slate-500">Schema.org</div>
+                      <div className="font-semibold text-slate-900 mt-0.5">{dp.has_schema_org == null ? "—" : dp.has_schema_org ? "Yes" : "No"}</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="card p-4">
+                    <h3 className="text-sm font-semibold text-slate-900 mb-2">Observed Pain Points</h3>
+                    <ul className="space-y-1.5 text-sm text-slate-700 list-disc pl-4">
+                      {(report.pain_points || []).map((p: string, idx: number) => <li key={idx}>{p}</li>)}
+                    </ul>
+                  </div>
+                  <div className="card p-4">
+                    <h3 className="text-sm font-semibold text-slate-900 mb-2">Recommended AKA Solutions</h3>
+                    <ul className="space-y-1.5 text-sm text-slate-700 list-disc pl-4">
+                      {(report.recommended_solutions || []).map((s: string, idx: number) => <li key={idx}>{s}</li>)}
+                    </ul>
+                  </div>
+                  <div className="card p-4">
+                    <h3 className="text-sm font-semibold text-slate-900 mb-2">Outreach Pitch Angles</h3>
+                    <ul className="space-y-1.5 text-sm text-slate-700 list-disc pl-4">
+                      {(report.pitch_angles || []).map((p: string, idx: number) => <li key={idx}>{p}</li>)}
+                    </ul>
+                  </div>
+                  <div className="card p-4">
+                    <h3 className="text-sm font-semibold text-slate-900 mb-2">Discovery Call Questions</h3>
+                    <ul className="space-y-1.5 text-sm text-slate-700 list-disc pl-4">
+                      {(report.discovery_questions || []).map((q: string, idx: number) => <li key={idx}>{q}</li>)}
+                    </ul>
+                    {(report.decision_maker_hints || []).length > 0 && (
+                      <div className="mt-3 pt-2 border-t border-slate-100">
+                        <div className="text-[11px] font-semibold uppercase text-slate-500 mb-1">Public Decision-Maker Hints (Unverified)</div>
+                        <ul className="text-xs text-slate-600 list-disc pl-4 space-y-0.5">
+                          {report.decision_maker_hints.map((h: string, idx: number) => <li key={idx}>{h}</li>)}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {webSignals.length > 0 && (
+                  <div className="card p-4">
+                    <h3 className="text-sm font-semibold text-slate-900 mb-2">Public Web Sources ({webSignals.length})</h3>
+                    <div className="space-y-2">
+                      {webSignals.map((s: any, idx: number) => (
+                        <div key={idx} className="rounded bg-slate-50 border border-slate-200 p-2.5 text-xs">
+                          <a href={s.url} target="_blank" rel="noopener noreferrer" className="font-medium text-brand-700 hover:underline inline-flex items-center gap-1">
+                            {s.title || s.url} <ExternalLink className="h-3 w-3" />
+                          </a>
+                          {s.snippet && <p className="text-slate-600 mt-1">{s.snippet}</p>}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            <div className="space-y-2.5">
+              <h3 className="text-xs font-semibold uppercase text-slate-500">
+                Research Evidence Feed ({(lead.research_findings || []).length})
+              </h3>
+              {(lead.research_findings || []).map((f: any) => (
+                <div key={f.id} className="card p-3.5">
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-[11px] font-medium uppercase text-slate-500">{formatLabel(f.category)} · {f.fact_type}</span>
+                    <span className="text-[11px] text-slate-500">Confidence {Math.round((f.confidence || 0) * 100)}%</span>
+                  </div>
+                  <p className="text-sm text-slate-800">{f.finding}</p>
+                </div>
+              ))}
+              {(!lead.research_findings || lead.research_findings.length === 0) && (
+                <div className="card p-6 text-center text-sm text-slate-500">No research findings yet. Click &ldquo;Run Detailed Research&rdquo; above.</div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {tab === "Website Audit" && (
         <div className="space-y-3">

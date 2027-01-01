@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from ai.graphs.discovery_graph import run_discovery_orchestrator
 from ai.graphs.prospect_pipeline import run_prospect_pipeline
 from ai.model_gateway.gateway import ModelGateway
+from ai.services.deep_research import run_deep_research
 from ai.services.market_researcher import run_market_research_agent
 from ai.services.scoring import calculate_opportunity_score
 from core.enums import ALLOWED_LEAD_TRANSITIONS, LeadStatus
@@ -24,6 +25,7 @@ from database.models import (
     Activity,
     AgentRun,
     AgentStep,
+    AuditFinding,
     AuditLog,
     Campaign,
     CampaignLead,
@@ -31,6 +33,7 @@ from database.models import (
     Conversation,
     DiscoveryJob,
     DomainEventOutbox,
+    Evidence,
     Lead,
     LeadNote,
     LeadSource,
@@ -415,6 +418,28 @@ def get_lead(lead_id: UUID, db: Session = Depends(get_db), _: User = Depends(get
     data["conversations"] = [
         {"id": str(c.id), "subject": c.subject, "status": c.status, "last_reply_category": c.last_reply_category}
         for c in db.scalars(select(Conversation).where(Conversation.lead_id == lead.id)).all()
+    ]
+    data["research_runs"] = [
+        {
+            "id": str(r.id),
+            "summary": r.summary,
+            "digital_presence": r.digital_presence,
+            "recommended_service": r.recommended_service,
+            "confidence": r.confidence,
+            "model_used": r.model_used,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in db.scalars(select(ResearchRun).where(ResearchRun.lead_id == lead.id).order_by(ResearchRun.created_at.desc()).limit(5)).all()
+    ]
+    data["evidence"] = [
+        {
+            "id": str(e.id),
+            "source_type": e.source_type,
+            "source_url": e.source_url,
+            "excerpt": e.excerpt,
+            "created_at": e.created_at.isoformat() if e.created_at else None,
+        }
+        for e in db.scalars(select(Evidence).where(Evidence.lead_id == lead.id).order_by(Evidence.created_at.desc()).limit(15)).all()
     ]
     return success_response(data)
 
@@ -828,6 +853,118 @@ def get_discovery_job(job_id: UUID, db: Session = Depends(get_db), _: User = Dep
     })
 
 
+class ContactCreate(BaseModel):
+    full_name: str = Field(min_length=2, max_length=255)
+    role_title: str = ""
+    email: str = ""
+    phone: str = ""
+    is_primary: bool = False
+    verified: bool = False
+    source: str = "manual"
+
+
+class ContactUpdate(BaseModel):
+    full_name: str | None = Field(default=None, min_length=2, max_length=255)
+    role_title: str | None = None
+    email: str | None = None
+    phone: str | None = None
+    is_primary: bool | None = None
+    verified: bool | None = None
+
+
+@router.post("/leads/{lead_id}/contacts", status_code=201)
+def create_lead_contact(
+    lead_id: UUID,
+    payload: ContactCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "sales")),
+):
+    lead = db.get(Lead, lead_id)
+    if not lead:
+        raise NotFoundError("Lead", str(lead_id))
+    if payload.is_primary:
+        for existing in db.scalars(select(Contact).where(Contact.lead_id == lead.id, Contact.is_primary.is_(True))).all():
+            existing.is_primary = False
+    email_clean = payload.email.strip().lower()
+    contact = Contact(
+        lead_id=lead.id,
+        full_name=payload.full_name.strip(),
+        role_title=payload.role_title.strip(),
+        email=email_clean,
+        phone=payload.phone.strip(),
+        is_primary=payload.is_primary,
+        verified=payload.verified,
+        source=payload.source.strip() or "manual",
+    )
+    db.add(contact)
+    if email_clean and not lead.email:
+        lead.email = email_clean
+    if contact.phone and not lead.phone:
+        lead.phone = contact.phone
+    lead.last_activity_at = datetime.now(timezone.utc)
+    db.add(Activity(lead_id=lead.id, activity_type="contact_added", summary=f"Added contact: {contact.full_name} ({contact.role_title or 'No role'}).", actor_name=user.full_name))
+    db.add(AuditLog(actor_email=user.email, action="contact.created", resource_type="contact", resource_id=str(lead.id)))
+    db.commit()
+    db.refresh(contact)
+    return success_response({
+        "id": str(contact.id), "full_name": contact.full_name, "role_title": contact.role_title,
+        "email": contact.email, "phone": contact.phone, "is_primary": contact.is_primary,
+        "verified": contact.verified, "source": contact.source,
+    })
+
+
+@router.patch("/leads/{lead_id}/contacts/{contact_id}")
+def update_lead_contact(
+    lead_id: UUID,
+    contact_id: UUID,
+    payload: ContactUpdate,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "sales")),
+):
+    contact = db.scalar(select(Contact).where(Contact.id == contact_id, Contact.lead_id == lead_id))
+    if not contact:
+        raise NotFoundError("Contact", str(contact_id))
+    if payload.is_primary is True:
+        for existing in db.scalars(select(Contact).where(Contact.lead_id == lead_id, Contact.is_primary.is_(True))).all():
+            existing.is_primary = False
+    if payload.full_name is not None:
+        contact.full_name = payload.full_name.strip()
+    if payload.role_title is not None:
+        contact.role_title = payload.role_title.strip()
+    if payload.email is not None:
+        contact.email = payload.email.strip().lower()
+    if payload.phone is not None:
+        contact.phone = payload.phone.strip()
+    if payload.is_primary is not None:
+        contact.is_primary = payload.is_primary
+    if payload.verified is not None:
+        contact.verified = payload.verified
+    db.add(AuditLog(actor_email=user.email, action="contact.updated", resource_type="contact", resource_id=str(contact.id)))
+    db.commit()
+    db.refresh(contact)
+    return success_response({
+        "id": str(contact.id), "full_name": contact.full_name, "role_title": contact.role_title,
+        "email": contact.email, "phone": contact.phone, "is_primary": contact.is_primary,
+        "verified": contact.verified, "source": contact.source,
+    })
+
+
+@router.delete("/leads/{lead_id}/contacts/{contact_id}")
+def delete_lead_contact(
+    lead_id: UUID,
+    contact_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "sales")),
+):
+    contact = db.scalar(select(Contact).where(Contact.id == contact_id, Contact.lead_id == lead_id))
+    if not contact:
+        raise NotFoundError("Contact", str(contact_id))
+    db.delete(contact)
+    db.add(AuditLog(actor_email=user.email, action="contact.deleted", resource_type="contact", resource_id=str(contact_id)))
+    db.commit()
+    return success_response({"id": str(contact_id), "deleted": True})
+
+
 @router.post("/leads/{lead_id}/research")
 def run_lead_research(lead_id: UUID, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     lead = db.get(Lead, lead_id)
@@ -844,12 +981,45 @@ def run_lead_research(lead_id: UUID, db: Session = Depends(get_db), user: User =
         },
         openai_model=settings.openai_model,
     )
-    res = gw.summarize_prospect(lead.business_name, lead.specialty, lead.city, lead.audit_score)
+
+    latest_audit = db.scalars(
+        select(WebsiteAudit).where(WebsiteAudit.lead_id == lead.id).order_by(WebsiteAudit.created_at.desc())
+    ).first()
+    audit_findings_data: list[dict[str, Any]] = []
+    if latest_audit:
+        for f in db.scalars(select(AuditFinding).where(AuditFinding.audit_id == latest_audit.id)).all():
+            audit_findings_data.append({
+                "category": f.category,
+                "severity": f.severity,
+                "title": f.title,
+                "description": f.description,
+                "page_url": f.page_url,
+                "evidence": f.evidence or {},
+            })
+
+    deep = run_deep_research(
+        gateway=gw,
+        business_name=lead.business_name,
+        specialty=lead.specialty,
+        city=lead.city,
+        state=lead.state,
+        website_url=lead.website_url,
+        email=lead.email,
+        phone=lead.phone,
+        audit_score=latest_audit.overall_score if latest_audit and latest_audit.status == "completed" else lead.audit_score,
+        category_scores=latest_audit.category_scores if latest_audit else {},
+        audit_meta=latest_audit.page_metadata if latest_audit else {},
+        recommended_service=(latest_audit.recommended_service if latest_audit else "") or "Website & Custom Software Development",
+        findings=audit_findings_data,
+        fetch_web_signals=settings.search_enable_ddgs,
+    )
+    report = deep["report"]
+
     db.add(ProviderUsage(
-        provider_name=res.provider,
-        operation="summarize_prospect",
-        units_consumed=float(res.prompt_tokens + res.completion_tokens),
-        estimated_cost=res.estimated_cost_inr,
+        provider_name=deep["provider"],
+        operation="deep_research",
+        units_consumed=float(deep["total_tokens"]),
+        estimated_cost=deep["estimated_cost_inr"],
         currency="INR",
     ))
     opp_score, breakdown = calculate_opportunity_score(
@@ -858,37 +1028,110 @@ def run_lead_research(lead_id: UUID, db: Session = Depends(get_db), user: User =
     )
     lead.opportunity_score = opp_score
     lead.score_breakdown = breakdown
+
     rr = ResearchRun(
         lead_id=lead.id,
         status="completed",
-        summary=res.output_text,
-        digital_presence={"has_website": bool(lead.website_url), "domain": lead.website_domain, "audit_score": lead.audit_score},
-        recommended_service="Healthcare Website Redesign & Appointment Flow" if (lead.audit_score or 0) < 70 else "Service Page SEO Optimization",
-        confidence=0.86 if lead.verified else 0.72,
-        model_used=res.model,
+        summary=report["executive_summary"],
+        digital_presence=deep["digital_presence"],
+        recommended_service=deep["recommended_service"],
+        confidence=0.88 if (lead.verified and latest_audit) else 0.78 if latest_audit else 0.68,
+        model_used=deep["model"],
     )
     db.add(rr)
+
+    # Save structured, categorized research findings (observed vs interpretation vs hypothesis)
     db.add(ResearchFinding(
-        lead_id=lead.id, category="digital_presence", finding=res.output_text,
-        fact_type="interpretation", confidence=rr.confidence, generated_by=res.model, verified=False,
+        lead_id=lead.id, category="executive_summary", finding=report["executive_summary"],
+        fact_type="interpretation", confidence=rr.confidence, generated_by=deep["model"], verified=False,
     ))
+    db.add(ResearchFinding(
+        lead_id=lead.id, category="digital_presence", finding=report["digital_presence_assessment"],
+        fact_type="observed" if latest_audit else "interpretation", confidence=rr.confidence, generated_by=deep["model"], verified=False,
+    ))
+    for pp in report.get("pain_points") or []:
+        db.add(ResearchFinding(
+            lead_id=lead.id, category="pain_point", finding=pp,
+            fact_type="observed" if latest_audit else "hypothesis", confidence=0.86 if latest_audit else 0.65,
+            generated_by=deep["model"], verified=False,
+        ))
+    for sol in report.get("recommended_solutions") or []:
+        db.add(ResearchFinding(
+            lead_id=lead.id, category="recommended_solution", finding=sol,
+            fact_type="interpretation", confidence=0.82, generated_by=deep["model"], verified=False,
+        ))
+    for pitch in report.get("pitch_angles") or []:
+        db.add(ResearchFinding(
+            lead_id=lead.id, category="pitch_angle", finding=pitch,
+            fact_type="interpretation", confidence=0.78, generated_by=deep["model"], verified=False,
+        ))
+
+    # Persist real public web signal URLs as Evidence
+    for sig in (deep.get("web_signals") or [])[:5]:
+        db.add(Evidence(
+            lead_id=lead.id,
+            source_type="web_search",
+            source_url=sig.get("url", "")[:500],
+            excerpt=f"{sig.get('title', '')}: {sig.get('snippet', '')}"[:1200],
+        ))
+
+    # Surface publicly listed contact email in Contacts (unverified) if not already linked
+    candidate_emails = list(((latest_audit.page_metadata or {}).get("extracted_emails") if latest_audit else None) or [])
+    if lead.email and lead.email not in candidate_emails:
+        candidate_emails.insert(0, lead.email)
+    existing_contact_emails = {
+        c.email.lower().strip()
+        for c in db.scalars(select(Contact).where(Contact.lead_id == lead.id)).all()
+        if c.email
+    }
+    contacts_added = 0
+    for em in candidate_emails[:2]:
+        em_l = em.lower().strip()
+        if em_l and em_l not in existing_contact_emails:
+            db.add(Contact(
+                lead_id=lead.id,
+                full_name=f"{lead.business_name} Enquiry Desk",
+                role_title="Public / General Contact",
+                email=em_l,
+                phone=lead.phone or "",
+                is_primary=(len(existing_contact_emails) == 0 and contacts_added == 0),
+                verified=False,
+                source="website_audit" if latest_audit else "lead_record",
+            ))
+            existing_contact_emails.add(em_l)
+            contacts_added += 1
+
     arun = AgentRun(
-        workflow_name="lead_intelligence_research",
+        workflow_name="lead_intelligence_deep_research",
         lead_id=lead.id,
         status="completed",
         current_node="completed",
-        model_used=res.model,
-        total_tokens=res.prompt_tokens + res.completion_tokens,
-        estimated_cost_inr=res.estimated_cost_inr,
-        output_summary={"opportunity_score": opp_score},
+        model_used=deep["model"],
+        total_tokens=deep["total_tokens"],
+        estimated_cost_inr=deep["estimated_cost_inr"],
+        output_summary={
+            "opportunity_score": opp_score,
+            "pain_points": len(report.get("pain_points") or []),
+            "web_signals": len(deep.get("web_signals") or []),
+            "contacts_added": contacts_added,
+        },
         completed_at=datetime.now(timezone.utc),
     )
     db.add(arun)
     db.flush()
-    db.add(AgentStep(run_id=arun.id, node_name="summarize_prospect", status="completed", execution_time_ms=85, token_usage={"total": res.prompt_tokens + res.completion_tokens}, output_summary={"ok": True}))
-    db.add(Activity(lead_id=lead.id, activity_type="research", summary=f"Generated prospect research summary (score {opp_score}).", actor_name=user.full_name))
+    db.add(AgentStep(run_id=arun.id, node_name="gather_audit_and_web_signals", status="completed", execution_time_ms=120, token_usage={"web_signals": len(deep.get("web_signals") or [])}, output_summary={"ok": True}))
+    db.add(AgentStep(run_id=arun.id, node_name="synthesize_deep_dossier", status="completed", execution_time_ms=240, token_usage={"total": deep["total_tokens"]}, output_summary={"model": deep["model"], "fallback": deep["fallback_used"]}))
+    db.add(Activity(lead_id=lead.id, activity_type="research", summary=f"Generated detailed research dossier (score {opp_score}, {len(report.get('pain_points') or [])} pain points, {len(deep.get('web_signals') or [])} web signals).", actor_name=user.full_name))
     db.commit()
-    return success_response({"lead_id": str(lead.id), "summary": rr.summary, "opportunity_score": opp_score, "breakdown": breakdown})
+    return success_response({
+        "lead_id": str(lead.id),
+        "summary": rr.summary,
+        "report": report,
+        "digital_presence": deep["digital_presence"],
+        "contacts_added": contacts_added,
+        "opportunity_score": opp_score,
+        "breakdown": breakdown,
+    })
 
 
 class PipelineRunRequest(BaseModel):
