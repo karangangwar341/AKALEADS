@@ -39,6 +39,27 @@ def render_audit_html_report(audit: dict[str, Any]) -> str:
             '</div></section>'
         )
 
+    campaign_checks = (audit.get("page_metadata") or {}).get("campaign_checks") or []
+    checks_html = ""
+    if campaign_checks:
+        found_cnt = sum(1 for c in campaign_checks if c.get("status") == "found")
+        rows = []
+        for c in campaign_checks:
+            is_found = c.get("status") == "found"
+            badge_cls = "found" if is_found else "high"
+            badge_lbl = "FOUND" if is_found else "MISSING"
+            lbl = escape(str(c.get("label") or ""))
+            ev = escape(str(c.get("evidence") or ""))
+            rec = escape(str(c.get("recommendation") or ""))
+            rows.append(
+                f'<div class="check-row"><div class="meta"><span class="badge {badge_cls}">{badge_lbl}</span>'
+                f'<strong>{lbl}</strong></div><p class="sub" style="margin:4px 0 0">{ev}'
+                + (f' — {rec}' if not is_found and rec else '')
+                + '</p></div>'
+            )
+        camp_title = escape(str((audit.get("page_metadata") or {}).get("campaign_name") or "Campaign Requirements"))
+        checks_html = f'<section><h2>Campaign &amp; Readiness Checklist — {camp_title} ({found_cnt}/{len(campaign_checks)} detected)</h2>{"".join(rows)}</section>'
+
     finding_blocks = []
     for f in audit.get("findings") or []:
         sev = escape(str(f.get("severity") or "info").lower())
@@ -88,6 +109,8 @@ def render_audit_html_report(audit: dict[str, Any]) -> str:
   .right {{ margin-left: auto; }}
   .badge {{ padding: 2px 7px; border-radius: 99px; font-weight: 600; font-size: 10px; }}
   .badge.high {{ background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }}
+  .badge.found {{ background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }}
+  .check-row {{ border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px 12px; margin-bottom: 8px; page-break-inside: avoid; }}
   .badge.medium {{ background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }}
   .badge.low, .badge.info {{ background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; }}
   .tag {{ background: #f1f5f9; padding: 1px 6px; border-radius: 4px; }}
@@ -117,6 +140,7 @@ def render_audit_html_report(audit: dict[str, Any]) -> str:
       <p class="sub"><strong>Recommended Offering:</strong> {recommended}</p>
     </section>
     {psi_html}
+    {checks_html}
     <section>
       <h2>Category Scores</h2>
       {"".join(category_rows) or '<p class="sub">No category scores recorded.</p>'}

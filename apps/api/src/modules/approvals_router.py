@@ -345,15 +345,19 @@ def redraft_approval(
     ).first()
     findings: list[dict] = []
     audit_metrics: dict = {}
+    campaign_checks: list[dict] = []
     if latest_audit:
         meta = latest_audit.page_metadata or {}
         psi = meta.get("pagespeed") or {}
+        campaign_checks = list(meta.get("campaign_checks") or [])
         audit_metrics = {
             "overall_score": latest_audit.overall_score,
             "performance_score": psi.get("performance_score"),
             "lcp_ms": psi.get("lcp_ms"),
             "has_ssl": latest_audit.has_ssl,
             "is_placeholder": bool(meta.get("is_placeholder")),
+            "is_social_only": bool(meta.get("is_social_only")),
+            "social_platform": meta.get("social_platform", ""),
             "pages_crawled": latest_audit.pages_crawled,
         }
         db_findings = db.scalars(select(AuditFinding).where(AuditFinding.audit_id == latest_audit.id)).all()
@@ -372,7 +376,14 @@ def redraft_approval(
     latest_research = db.scalars(
         select(ResearchRun).where(ResearchRun.lead_id == lead.id).order_by(ResearchRun.created_at.desc())
     ).first()
+    from database.models import CampaignLead
     camp = db.get(Campaign, appr.campaign_id) if appr.campaign_id else None
+    if not camp:
+        cl = db.scalars(
+            select(CampaignLead).where(CampaignLead.lead_id == lead.id).order_by(CampaignLead.created_at.desc())
+        ).first()
+        if cl:
+            camp = db.get(Campaign, cl.campaign_id)
     camp_offering = (camp.service_offering if camp else "") or (latest_audit.recommended_service if latest_audit else "Website & Custom Software Development")
     campaign_context = f"{camp.name}: {camp.description}".strip(": ") if camp else ""
 
@@ -416,6 +427,7 @@ def redraft_approval(
         audit_findings=findings,
         has_website=bool(lead.website_url),
         audit_metrics=audit_metrics,
+        campaign_checks=campaign_checks,
         company_profile=company_profile,
         matched_offering=matched,
         research_summary=latest_research.summary if latest_research else "",
@@ -434,6 +446,7 @@ def redraft_approval(
         audit_findings=findings,
         has_website=bool(lead.website_url),
         audit_metrics=audit_metrics,
+        campaign_checks=campaign_checks,
         company_profile=company_profile,
         matched_offering=matched,
         research_summary=latest_research.summary if latest_research else "",
@@ -448,9 +461,16 @@ def redraft_approval(
     appr.body = draft["email_body"].strip()
     appr.content_hash = compute_content_hash(appr.recipient_email, appr.subject, appr.body)
     off_name = draft.get("matched_offering_name") or (matched or {}).get("name", "")
+    prioritized_findings = sorted(
+        findings,
+        key=lambda x: (
+            0 if x.get("category") == "campaign_fit" else 1,
+            {"high": 0, "medium": 1, "low": 2, "info": 3}.get(str(x.get("severity") or "info").lower(), 3),
+        ),
+    )
     appr.evidence_summary = [
         {"category": f.get("category", "observation"), "finding": f.get("title", "")}
-        for f in findings[:4]
+        for f in prioritized_findings[:5]
     ] + (
         [{"category": "matched_offering", "finding": f"{off_name} — {draft.get('match_reason') or (matched or {}).get('match_reason', '')}".strip(" —")}]
         if off_name

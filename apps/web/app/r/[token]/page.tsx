@@ -54,6 +54,8 @@ export default function SharedAuditReportPage() {
 
   const psi = data.pagespeed || {};
   const score = data.overall_score;
+  const campaignChecks: any[] = Array.isArray(data.campaign_checks) ? data.campaign_checks : [];
+  const foundChecks = campaignChecks.filter((c) => c.status === "found").length;
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 py-10 px-4 sm:px-6">
@@ -124,6 +126,49 @@ export default function SharedAuditReportPage() {
             Recommended Focus: {data.recommended_service}
           </p>
         </section>
+
+        {campaignChecks.length > 0 && (
+          <section className="rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-300">
+                  Online Presence &amp; Readiness Checklist
+                </h2>
+                {data.campaign_name && (
+                  <p className="text-xs text-slate-400 mt-0.5">{data.campaign_name}</p>
+                )}
+              </div>
+              <span className="text-xs font-semibold tabular-nums rounded-full border border-slate-700 bg-slate-800 px-3 py-1 text-slate-200">
+                {foundChecks}/{campaignChecks.length} found
+              </span>
+            </div>
+            <div className="space-y-2">
+              {campaignChecks.map((c: any) => {
+                const found = c.status === "found";
+                return (
+                  <div key={c.key || c.label} className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase border ${
+                          found
+                            ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                            : "bg-rose-500/15 text-rose-300 border-rose-500/30"
+                        }`}
+                      >
+                        {found ? "Found" : "Missing"}
+                      </span>
+                      <span className="text-sm font-semibold text-white">{c.label}</span>
+                    </div>
+                    <p className="text-xs text-slate-400">{c.evidence}</p>
+                    {!found && c.recommendation && (
+                      <p className="text-xs text-slate-300">{c.recommendation}</p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         <section className="rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-3">
           <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-300">Category Breakdown</h2>

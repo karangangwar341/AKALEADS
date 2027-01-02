@@ -16,10 +16,11 @@ from ai.services.scoring import calculate_opportunity_score
 from config import get_settings
 from core.exceptions import AppError, NotFoundError, UnauthorizedError
 from core.responses import success_response
-from database.models import Activity, AnalyticsEvent, AuditFinding, AuditLog, Lead, ProviderUsage, SuppressionEntry, User, WebsiteAudit
+from database.models import Activity, AnalyticsEvent, AuditFinding, AuditLog, Campaign, CampaignLead, Lead, ProviderUsage, SuppressionEntry, User, WebsiteAudit
 from database.session import get_db
 from dependencies import get_current_user, require_roles
 from integrations.crawling.auditor import run_website_audit
+from integrations.crawling.campaign_checks import build_campaign_context_dict
 from integrations.crawling.report import render_audit_html_report
 from integrations.email.policy import is_recipient_suppressed
 
@@ -28,6 +29,7 @@ router = APIRouter(tags=["audits"])
 
 class RunAuditRequest(BaseModel):
     url: str | None = None
+    campaign_id: UUID | None = None
     max_pages: int = Field(default=4, ge=1, le=10)
     include_pagespeed: bool = True
     force_browser: bool = False
@@ -202,6 +204,11 @@ def get_public_shared_audit(token: str, db: Session = Depends(get_db)):
         "summary": audit.summary,
         "pagespeed": safe_psi,
         "is_placeholder": bool(meta.get("is_placeholder")),
+        "is_social_only": bool(meta.get("is_social_only")),
+        "social_platform": meta.get("social_platform", ""),
+        "campaign_name": meta.get("campaign_name", ""),
+        "campaign_checks": list(meta.get("campaign_checks") or []),
+        "campaign_fit_score": meta.get("campaign_fit_score"),
         "completed_at": audit.completed_at.isoformat() if audit.completed_at else None,
         "findings": [
             {
@@ -248,6 +255,13 @@ async def create_lead_audit(lead_id: UUID, payload: RunAuditRequest | None = Non
     settings = get_settings()
     max_pages = payload.max_pages if payload else 4
     psi_key = settings.pagespeed_api_key if (not payload or payload.include_pagespeed) else ""
+    camp = db.get(Campaign, payload.campaign_id) if (payload and payload.campaign_id) else None
+    if not camp:
+        cl = db.scalars(
+            select(CampaignLead).where(CampaignLead.lead_id == lead.id).order_by(CampaignLead.created_at.desc())
+        ).first()
+        if cl:
+            camp = db.get(Campaign, cl.campaign_id)
     result = await run_website_audit(
         target_url,
         timeout_seconds=settings.crawl_timeout_seconds,
@@ -257,6 +271,7 @@ async def create_lead_audit(lead_id: UUID, payload: RunAuditRequest | None = Non
         use_browser_fallback=settings.crawl_use_browser_fallback,
         force_browser=bool(payload and payload.force_browser),
         browser_timeout_ms=settings.crawl_browser_timeout_ms,
+        campaign_context=build_campaign_context_dict(camp),
     )
 
     audit = WebsiteAudit(

@@ -29,6 +29,7 @@ from database.models import (
     ApprovalEvent,
     AuditFinding,
     Campaign,
+    CampaignLead,
     Lead,
     ProviderUsage,
     ProviderAccount,
@@ -40,6 +41,7 @@ from database.models import (
 from database.session import SessionLocal
 from events.outbox import emit_event
 from integrations.crawling.auditor import run_website_audit
+from integrations.crawling.campaign_checks import build_campaign_context_dict
 from integrations.crawling.ssrf import UnsafeURLError, validate_safe_url
 from integrations.email.policy import is_recipient_suppressed
 from integrations.search.duckduckgo import find_official_website, search_business_signals
@@ -202,6 +204,14 @@ def _node_crawl_and_audit_website(state: ProspectState) -> dict[str, Any]:
         if run:
             run.current_node = "crawl_and_audit_website"
         settings = get_settings()
+        camp = db.get(Campaign, UUID(state["campaign_id"])) if state.get("campaign_id") else None
+        if not camp:
+            cl = db.scalars(
+                select(CampaignLead).where(CampaignLead.lead_id == lead.id).order_by(CampaignLead.created_at.desc())
+            ).first()
+            if cl:
+                camp = db.get(Campaign, cl.campaign_id)
+        camp_ctx = build_campaign_context_dict(camp)
         res = _run_coro_sync(
             run_website_audit(
                 lead.website_url,
@@ -210,6 +220,7 @@ def _node_crawl_and_audit_website(state: ProspectState) -> dict[str, Any]:
                 pagespeed_api_key=settings.pagespeed_api_key,
                 use_browser_fallback=settings.crawl_use_browser_fallback,
                 browser_timeout_ms=settings.crawl_browser_timeout_ms,
+                campaign_context=camp_ctx,
             )
         )
         audit = WebsiteAudit(
@@ -247,7 +258,15 @@ def _node_crawl_and_audit_website(state: ProspectState) -> dict[str, Any]:
                     verified=True,
                 )
             )
-            findings_dicts.append({"category": f.category, "title": f.title, "finding": f.description})
+            findings_dicts.append({
+                "category": f.category,
+                "severity": f.severity,
+                "title": f.title,
+                "description": f.description,
+                "page_url": f.page_url,
+                "evidence": f.evidence or {},
+                "finding": f.description,
+            })
 
         extracted_email: str | None = None
         if res.status == "completed":
@@ -314,7 +333,18 @@ def _node_reuse_existing_audit(state: ProspectState) -> dict[str, Any]:
         )
         if existing_audit:
             existing_findings = db.scalars(select(AuditFinding).where(AuditFinding.audit_id == existing_audit.id)).all()
-            findings_dicts = [{"category": f.category, "title": f.title, "finding": f.description} for f in existing_findings]
+            findings_dicts = [
+                {
+                    "category": f.category,
+                    "severity": f.severity,
+                    "title": f.title,
+                    "description": f.description,
+                    "page_url": f.page_url,
+                    "evidence": f.evidence or {},
+                    "finding": f.description,
+                }
+                for f in existing_findings
+            ]
         _record_step(
             db,
             run_id,
@@ -479,15 +509,19 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
             select(WebsiteAudit).where(WebsiteAudit.lead_id == lead.id).order_by(WebsiteAudit.created_at.desc())
         ).first()
         audit_metrics: dict[str, Any] = {}
+        campaign_checks: list[dict[str, Any]] = []
         if latest_audit:
             meta = latest_audit.page_metadata or {}
             psi = meta.get("pagespeed") or {}
+            campaign_checks = list(meta.get("campaign_checks") or [])
             audit_metrics = {
                 "overall_score": latest_audit.overall_score,
                 "performance_score": psi.get("performance_score"),
                 "lcp_ms": psi.get("lcp_ms"),
                 "has_ssl": latest_audit.has_ssl,
                 "is_placeholder": bool(meta.get("is_placeholder")),
+                "is_social_only": bool(meta.get("is_social_only")),
+                "social_platform": meta.get("social_platform", ""),
                 "pages_crawled": latest_audit.pages_crawled,
             }
             if not findings:
@@ -512,6 +546,12 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
         research_summary = latest_research.summary if latest_research else ""
 
         camp = db.get(Campaign, campaign_id) if campaign_id else None
+        if not camp:
+            cl = db.scalars(
+                select(CampaignLead).where(CampaignLead.lead_id == lead.id).order_by(CampaignLead.created_at.desc())
+            ).first()
+            if cl:
+                camp = db.get(Campaign, cl.campaign_id)
         campaign_context = f"{camp.name}: {camp.description}".strip(": ") if camp else ""
         camp_offering = (camp.service_offering if camp else "") or service_offering
 
@@ -546,6 +586,7 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
                 audit_findings=findings,
                 has_website=bool(lead.website_url),
                 audit_metrics=audit_metrics,
+                campaign_checks=campaign_checks,
                 company_profile=company_profile,
                 matched_offering=matched_offering,
                 research_summary=research_summary,
@@ -564,6 +605,7 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
                 audit_findings=findings,
                 has_website=bool(lead.website_url),
                 audit_metrics=audit_metrics,
+                campaign_checks=campaign_checks,
                 company_profile=company_profile,
                 matched_offering=matched_offering,
                 research_summary=research_summary,
@@ -613,6 +655,7 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
                 audit_findings=findings,
                 has_website=bool(lead.website_url),
                 audit_metrics=audit_metrics,
+                campaign_checks=campaign_checks,
                 company_profile=company_profile,
                 matched_offering=matched_offering,
                 research_summary=research_summary,
@@ -683,6 +726,13 @@ def _node_create_approval_record(state: ProspectState) -> dict[str, Any]:
         findings = state.get("audit_findings") or []
 
         chash = compute_content_hash(lead.email, draft["email_subject"], draft["email_body"])
+        prioritized_findings = sorted(
+            findings,
+            key=lambda x: (
+                0 if x.get("category") == "campaign_fit" else 1,
+                {"high": 0, "medium": 1, "low": 2, "info": 3}.get(str(x.get("severity") or "info").lower(), 3),
+            ),
+        )
         appr = Approval(
             lead_id=lead.id,
             campaign_id=campaign_id,
@@ -692,7 +742,7 @@ def _node_create_approval_record(state: ProspectState) -> dict[str, Any]:
             content_hash=chash,
             evidence_summary=[
                 {"category": f.get("category", "observation"), "finding": f.get("title", "")}
-                for f in findings[:4]
+                for f in prioritized_findings[:5]
             ] + (
                 [{"category": "matched_offering", "finding": f"{draft['matched_offering_name']} — {draft.get('match_reason', '')}".strip(" —")}]
                 if draft.get("matched_offering_name")

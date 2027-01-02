@@ -8,6 +8,13 @@ from urllib.parse import urldefrag, urljoin, urlparse
 import httpx
 from bs4 import BeautifulSoup
 
+from integrations.crawling.campaign_checks import (
+    build_campaign_checklist,
+    compute_campaign_fit_score,
+    evaluate_campaign_checklist,
+    extract_searchable_text_and_hrefs,
+    is_social_or_directory_url,
+)
 from integrations.crawling.crawl4ai_crawler import crawl_with_crawl4ai
 from integrations.crawling.pagespeed import PageSpeedMetrics, fetch_pagespeed_metrics
 from integrations.crawling.ssrf import UnsafeURLError, validate_safe_url
@@ -733,13 +740,14 @@ def _looks_like_js_shell(html: str) -> bool:
 
 
 _CATEGORY_WEIGHTS: dict[str, float] = {
-    "performance": 25.0,
-    "conversion": 18.0,
-    "seo": 15.0,
-    "technical": 14.0,
-    "mobile": 10.0,
-    "accessibility": 8.0,
-    "content": 6.0,
+    "campaign_fit": 24.0,
+    "performance": 22.0,
+    "conversion": 16.0,
+    "seo": 12.0,
+    "technical": 12.0,
+    "mobile": 8.0,
+    "accessibility": 6.0,
+    "content": 5.0,
     "trust": 4.0,
 }
 
@@ -815,11 +823,20 @@ def pick_recommended_service(
     overall_score: float,
     *,
     is_placeholder: bool = False,
+    is_social_only: bool = False,
     psi_performance_score: float | None = None,
     psi_lcp_ms: float | None = None,
+    campaign_offering: str = "",
+    missing_campaign_checks: int = 0,
 ) -> str:
+    if (is_social_only or is_placeholder) and campaign_offering:
+        return campaign_offering
+    if is_social_only:
+        return "Dedicated Business Website & Launch"
     if is_placeholder:
         return "New Website Design & Launch"
+    if missing_campaign_checks > 0 and campaign_offering:
+        return campaign_offering
     if overall_score < 65:
         return "Website Redesign & Conversion Flow"
     if (psi_performance_score is not None and psi_performance_score < 70) or (psi_lcp_ms is not None and psi_lcp_ms > 4000):
@@ -838,6 +855,7 @@ async def run_website_audit(
     use_browser_fallback: bool = True,
     force_browser: bool = False,
     browser_timeout_ms: int = 20000,
+    campaign_context: dict[str, Any] | None = None,
 ) -> WebsiteAuditResult:
     try:
         safe_url = validate_safe_url(raw_url)
@@ -857,10 +875,94 @@ async def run_website_audit(
             error_message=str(exc),
         )
 
+    campaign_offering = str((campaign_context or {}).get("service_offering") or "").strip()
+    campaign_name = str((campaign_context or {}).get("name") or "").strip()
+    checklist = build_campaign_checklist(campaign_context)
+
+    social_platform = is_social_or_directory_url(safe_url)
+    if social_platform:
+        checks_out = [
+            {
+                "key": spec["key"],
+                "label": spec["label"],
+                "status": "missing",
+                "severity": spec["severity"],
+                "category": "campaign_fit",
+                "evidence": f"No standalone website — only a {social_platform} is listed.",
+                "matched_terms": [],
+                "recommendation": spec["recommendation"],
+            }
+            for spec in checklist
+        ]
+        social_findings = [
+            AuditFindingData(
+                category="campaign_fit",
+                severity="high",
+                title=f"No dedicated standalone website (only {social_platform} listed)",
+                description=(
+                    f"Customers searching online only reach a third-party {social_platform}, which cannot host a structured catalog, "
+                    "custom disclosures, or full search-friendly business information."
+                ),
+                page_url=safe_url,
+                evidence={"observed": f"Listed URL resolves to {social_platform}: {safe_url}", "source": "URL classification"},
+                confidence=0.98,
+            )
+        ]
+        for c in checks_out[:4]:
+            social_findings.append(
+                AuditFindingData(
+                    category="campaign_fit",
+                    severity=c["severity"],
+                    title=f"Missing: {c['label']}",
+                    description=f"{c['recommendation']} (No standalone website available to host this publicly.)",
+                    page_url=safe_url,
+                    evidence={"observed": c["evidence"], "source": "campaign checklist scan", "check_key": c["key"]},
+                    confidence=0.92,
+                )
+            )
+        recommended = pick_recommended_service(
+            15.0,
+            is_social_only=True,
+            campaign_offering=campaign_offering,
+            missing_campaign_checks=len(checks_out),
+        )
+        cat_scores: dict[str, float] = {"technical": 25.0, "seo": 15.0, "conversion": 20.0, "content": 10.0}
+        if checks_out:
+            cat_scores["campaign_fit"] = 0.0
+        return WebsiteAuditResult(
+            target_url=safe_url,
+            final_url=safe_url,
+            status="completed",
+            http_status=None,
+            has_ssl=safe_url.startswith("https://"),
+            overall_score=compute_weighted_overall_score(cat_scores),
+            category_scores=cat_scores,
+            page_metadata={
+                "is_social_only": True,
+                "social_platform": social_platform,
+                "campaign_name": campaign_name,
+                "campaign_offering": campaign_offering,
+                "campaign_checks": checks_out,
+                "campaign_fit_score": 0.0 if checks_out else None,
+                "crawled_pages": [],
+                "crawler_engine": "url_classifier",
+            },
+            pages_crawled=0,
+            recommended_service=recommended,
+            summary=(
+                f"No dedicated standalone website found for {safe_url} (only a {social_platform}). "
+                + (f"0/{len(checks_out)} campaign requirements met. " if checks_out else "")
+                + f"Recommended offering: {recommended}."
+            ),
+            findings=social_findings,
+        )
+
     headers = {"User-Agent": "AKA-Growth-Engine-Auditor/0.2 (+https://akainnovations.in)"}
     crawled_pages: list[dict[str, Any]] = []
     crawler_engine = "httpx"
     markdown_excerpt = ""
+    combined_texts: list[str] = []
+    combined_hrefs: list[str] = []
     try:
         async with httpx.AsyncClient(timeout=timeout_seconds, headers=headers) as client:
             final_url, status_code, html = await _fetch_html_safe(client, safe_url, max_bytes)
@@ -877,6 +979,11 @@ async def run_website_audit(
 
             has_ssl = final_url.startswith("https://")
             home_result = analyze_html_document(final_url, html, status_code, has_ssl, is_subpage=False)
+            home_text, home_hrefs = extract_searchable_text_and_hrefs(html)
+            combined_texts.append(home_text)
+            if markdown_excerpt:
+                combined_texts.append(markdown_excerpt.lower())
+            combined_hrefs.append(home_hrefs)
             crawled_pages.append({"url": final_url, "http_status": status_code, "score": home_result.overall_score, "engine": crawler_engine, "status": home_result.status})
 
             if home_result.status == "blocked":
@@ -903,6 +1010,9 @@ async def run_website_audit(
                     if sub_res.status == "blocked":
                         crawled_pages.append({"url": sub_final, "http_status": sub_status, "score": None, "status": "blocked"})
                         continue
+                    sub_text, sub_hrefs = extract_searchable_text_and_hrefs(sub_html)
+                    combined_texts.append(sub_text)
+                    combined_hrefs.append(sub_hrefs)
                     crawled_pages.append({"url": sub_final, "http_status": sub_status, "score": sub_res.overall_score, "status": sub_res.status})
                     all_emails.update(sub_res.page_metadata.get("extracted_emails") or [])
                     for cat, val in sub_res.category_scores.items():
@@ -984,6 +1094,41 @@ async def run_website_audit(
         else:
             home_result.page_metadata["pagespeed"] = {"status": psi.status, "note": psi.error_message}
 
+        # Evaluate campaign-specific checklist items across homepage + crawled internal subpages
+        campaign_checks_out: list[dict[str, Any]] = []
+        missing_checks_count = 0
+        if checklist:
+            campaign_checks_out, missing_dicts = evaluate_campaign_checklist(
+                checklist,
+                combined_text="\n".join(combined_texts),
+                combined_hrefs="\n".join(combined_hrefs),
+                homepage_url=final_url,
+                pages_checked=len(crawled_pages),
+            )
+            missing_checks_count = sum(1 for c in campaign_checks_out if c.get("status") != "found")
+            fit_score = compute_campaign_fit_score(campaign_checks_out)
+            if fit_score is not None:
+                home_result.category_scores["campaign_fit"] = fit_score
+            home_result.page_metadata["campaign_name"] = campaign_name
+            home_result.page_metadata["campaign_offering"] = campaign_offering
+            home_result.page_metadata["campaign_checks"] = campaign_checks_out
+            home_result.page_metadata["campaign_fit_score"] = fit_score
+            # Prepend campaign-fit gaps ahead of generic SEO nits so reviewers & AI drafts see them first
+            camp_findings = [
+                AuditFindingData(
+                    category=fd["category"],
+                    severity=fd["severity"],
+                    title=fd["title"],
+                    description=fd["description"],
+                    page_url=fd["page_url"],
+                    evidence=fd["evidence"],
+                    fact_type=fd["fact_type"],
+                    confidence=fd["confidence"],
+                )
+                for fd in missing_dicts
+            ]
+            home_result.findings = camp_findings + home_result.findings
+
         home_result.target_url = safe_url
         home_result.final_url = final_url
         home_result.pages_crawled = len(crawled_pages)
@@ -999,12 +1144,18 @@ async def run_website_audit(
             is_placeholder=bool(home_result.page_metadata.get("is_placeholder")),
             psi_performance_score=psi.performance_score if psi.status == "completed" else None,
             psi_lcp_ms=psi.lcp_ms if psi.status == "completed" else None,
+            campaign_offering=campaign_offering,
+            missing_campaign_checks=missing_checks_count,
         )
         high_count = sum(1 for f in home_result.findings if f.severity == "high")
         psi_note = f" | Lighthouse Perf {psi.performance_score}/100" if psi.status == "completed" and psi.performance_score is not None else ""
+        camp_note = ""
+        if campaign_checks_out:
+            found_count = len(campaign_checks_out) - missing_checks_count
+            camp_note = f" | Campaign Checklist: {found_count}/{len(campaign_checks_out)} found"
         home_result.summary = (
             f"Audited {len(crawled_pages)} page(s) starting at {final_url}: "
-            f"overall score {home_result.overall_score}/100{psi_note} with {len(home_result.findings)} structured findings "
+            f"overall score {home_result.overall_score}/100{psi_note}{camp_note} with {len(home_result.findings)} structured findings "
             f"({high_count} high severity). Recommended AKA offering: {home_result.recommended_service}."
         )
         return home_result

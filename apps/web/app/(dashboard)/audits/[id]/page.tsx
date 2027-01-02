@@ -102,6 +102,8 @@ export default function AuditDetailPage() {
   }
   if (!audit) return <div className="text-sm text-slate-500">Loading audit report...</div>;
   const psi = audit.page_metadata?.pagespeed || {};
+  const campaignChecks: any[] = Array.isArray(audit.page_metadata?.campaign_checks) ? audit.page_metadata.campaign_checks : [];
+  const foundChecks = campaignChecks.filter((c) => c.status === "found").length;
 
   return (
     <div>
@@ -159,6 +161,54 @@ export default function AuditDetailPage() {
             <div><div className="text-xs text-slate-500">CLS</div><div className="font-semibold tabular-nums">{psi.cls ?? "—"}</div></div>
             <div><div className="text-xs text-slate-500">INP (ms)</div><div className="font-semibold tabular-nums">{psi.inp_ms ?? "—"}</div></div>
           </div>
+        </div>
+      )}
+
+      {campaignChecks.length > 0 && (
+        <div className="card p-4 mb-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                Campaign &amp; Readiness Checklist
+              </h2>
+              {audit.page_metadata?.campaign_name && (
+                <p className="text-xs text-slate-500 mt-0.5">{audit.page_metadata.campaign_name}</p>
+              )}
+            </div>
+            <span className="text-xs font-medium px-2.5 py-1 rounded-full border border-slate-200 bg-slate-50 text-slate-700 tabular-nums">
+              {foundChecks}/{campaignChecks.length} detected
+            </span>
+          </div>
+          <div className="space-y-2">
+            {campaignChecks.map((c: any) => {
+              const found = c.status === "found";
+              return (
+                <div key={c.key || c.label} className="rounded-lg border border-slate-200 p-3 flex flex-wrap items-start justify-between gap-2">
+                  <div className="space-y-0.5 min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full border ${
+                          found
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            : "bg-rose-50 text-rose-700 border-rose-200"
+                        }`}
+                      >
+                        {found ? "Found" : "Missing"}
+                      </span>
+                      <span className="text-sm font-medium text-slate-900">{c.label}</span>
+                    </div>
+                    <p className="text-xs text-slate-600">{c.evidence}</p>
+                    {!found && c.recommendation && (
+                      <p className="text-xs text-slate-500">{c.recommendation}</p>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <p className="text-[11px] text-slate-500 mt-3">
+            Automated checks measure observable website content only. Verify any official government circular or statutory rule before asserting legal requirements in outreach.
+          </p>
         </div>
       )}
 

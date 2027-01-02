@@ -21,11 +21,21 @@ _PLACEHOLDER_PATTERNS = [
 ]
 
 
+def _clean_business_label(business_name: str) -> str:
+    """Trim duplicated trailing city tokens or noisy comma suffixes (e.g. 'Apollo Pharmacy INDRA NAGAR LUCKNOW, Lucknow')."""
+    name = re.sub(r"\s+", " ", (business_name or "").strip())
+    if "," in name:
+        head, tail = name.rsplit(",", 1)
+        if tail.strip() and tail.strip().lower() in head.lower():
+            name = head.strip()
+    return name
+
+
 def _resolve_greeting(business_name: str, recipient_name: str = "") -> str:
     clean_rec = (recipient_name or "").strip()
     if clean_rec and "[" not in clean_rec and "]" not in clean_rec and "@" not in clean_rec:
         return f"Hello {clean_rec},"
-    return f"Hello Team {business_name},"
+    return f"Hello Team {_clean_business_label(business_name)},"
 
 
 def sanitize_outreach_body(
@@ -39,10 +49,16 @@ def sanitize_outreach_body(
 ) -> str:
     """
     Guarantee zero leaked template brackets ([Your Name], [Your Position], [Recipient's Name]),
-    company-only sign-off, live view-only audit report link when available, and mandatory opt-out notice.
+    no literal markdown **bold** markers in plain-text emails, company-only sign-off,
+    live view-only audit report link when available, and mandatory opt-out notice.
     """
     text = (body or "").strip()
     greeting = _resolve_greeting(business_name, recipient_name)
+
+    # Strip markdown bold/heading syntax so plain-text emails never show literal '**' or '###'
+    text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
+    text = re.sub(r"__([^_]+)__", r"\1", text)
+    text = re.sub(r"(?m)^#{1,4}\s+", "", text)
 
     # Replace recipient placeholders with real greeting
     text = re.sub(
@@ -102,6 +118,7 @@ def generate_outreach_draft(
     audit_findings: list[dict[str, Any]] | None = None,
     has_website: bool = True,
     audit_metrics: dict[str, Any] | None = None,
+    campaign_checks: list[dict[str, Any]] | None = None,
     company_profile: dict[str, Any] | None = None,
     matched_offering: dict[str, Any] | None = None,
     research_summary: str = "",
@@ -113,44 +130,84 @@ def generate_outreach_draft(
 ) -> dict[str, Any]:
     """
     Detailed, mini-proposal outreach generator (deterministic fallback).
-    Zero placeholders, company-only sign-off, live view-only audit link, exact findings,
+    Zero placeholders, plain-text clean (no markdown **), company-only sign-off,
+    campaign-fit readiness gaps prioritized first, live view-only audit link,
     and matched product/service deliverables from Company Brain.
     """
+    clean_biz = _clean_business_label(business_name)
     spec_label = specialty.replace("_", " ").strip() if specialty else "business"
     city_label = city.strip() or "your city"
     metrics = audit_metrics or {}
     company_name = (company_profile or {}).get("company_name") or sender_name or "AKA Innovations"
     company_url = (company_profile or {}).get("website_url") or ""
-    greeting = _resolve_greeting(business_name, recipient_name)
+    greeting = _resolve_greeting(clean_biz, recipient_name)
 
-    # 1. Context & View-Only Audit Summary
+    missing_checks = [c for c in (campaign_checks or []) if c.get("status") != "found"]
+
+    # 1. Context & View-Only Audit Summary (Campaign-fit & high-severity gaps FIRST)
     bullets: list[str] = []
-    if metrics.get("is_placeholder"):
+    if metrics.get("is_social_only"):
+        plat = metrics.get("social_platform") or "social media profile"
+        bullets.append(
+            f"[HIGH] No dedicated standalone website — only a {plat} is publicly listed, leaving no structured portal for offerings or disclosures."
+        )
+    elif metrics.get("is_placeholder"):
         bullets.append("[HIGH] Placeholder / Coming-Soon Page — the domain currently displays a placeholder screen instead of live services and enquiry details.")
     elif metrics.get("has_ssl") is False:
         bullets.append("[HIGH] Missing HTTPS/SSL — browsers can warn visitors that the site is not secure.")
-    if metrics.get("lcp_ms") is not None and float(metrics["lcp_ms"]) >= 3500:
+
+    for c in missing_checks:
+        if len(bullets) >= 4:
+            break
+        sev = str(c.get("severity") or "high").upper()
+        lbl = str(c.get("label") or "").strip()
+        if lbl:
+            line = f"[{sev}] Missing {lbl} — not detected across crawled pages."
+            if line not in bullets:
+                bullets.append(line)
+
+    if metrics.get("lcp_ms") is not None and float(metrics["lcp_ms"]) >= 3500 and len(bullets) < 5:
         perf_note = f", Lighthouse mobile performance {metrics['performance_score']}/100" if metrics.get("performance_score") is not None else ""
         bullets.append(
             f"[HIGH] Slow Mobile Load — main content takes ~{float(metrics['lcp_ms']) / 1000:.1f}s to appear{perf_note}, causing friction on mobile connections."
         )
-    for f in (audit_findings or []):
+
+    ordered_findings = sorted(
+        list(audit_findings or []),
+        key=lambda x: (
+            0 if x.get("category") == "campaign_fit" else 1,
+            {"high": 0, "medium": 1, "low": 2, "info": 3}.get(str(x.get("severity") or "info").lower(), 3),
+        ),
+    )
+    for f in ordered_findings:
         if len(bullets) >= 4:
             break
+        sev_lower = str(f.get("severity") or "info").lower()
+        # Don't pad emails with low-severity SEO nits when campaign-fit gaps already tell the real story
+        if missing_checks and sev_lower in {"low", "info"} and f.get("category") != "campaign_fit":
+            continue
         title = str(f.get("title") or "").strip()
-        sev = str(f.get("severity") or "info").upper()
+        if any(title.lower().replace("missing:", "").strip() in b.lower() for b in bullets):
+            continue
+        sev = sev_lower.upper()
         ev = f.get("evidence") if isinstance(f.get("evidence"), dict) else {}
         observed = str(ev.get("observed") or f.get("finding") or "").strip()
         if title:
-            line = f"[{sev}] {title}" + (f" — {observed[:150]}" if observed and observed.lower() not in title.lower() else "")
+            line = f"[{sev}] {title}" + (f" — {observed[:140]}" if observed and observed.lower() not in title.lower() else "")
             if line not in bullets:
                 bullets.append(line)
 
     if bullets:
         score_str = f" (overall audit score: {metrics['overall_score']}/100)" if metrics.get("overall_score") is not None else ""
+        readiness_clause = (
+            " and readiness for public transparency expectations"
+            if missing_checks
+            else ""
+        )
         intro = (
-            f"We completed an automated technical and conversion review of {business_name}'s public website in {city_label}{score_str}. "
-            f"Below is a short proposal outlining what we found and how {company_name} can help resolve it."
+            f"We completed an automated review of {clean_biz}'s online presence in {city_label}{score_str} "
+            f"focused on {service_offering}{readiness_clause}. "
+            f"Below is a short proposal outlining the gaps observed and how {company_name} can help."
         )
         findings_section = "Key Findings Observed:\n" + "\n".join(f"- {b}" for b in bullets[:4])
         if audit_report_url:
@@ -158,19 +215,19 @@ def generate_outreach_draft(
         personalization_points = bullets[:4]
     elif not has_website:
         intro = (
-            f"We noticed {business_name} ({spec_label} in {city_label}) does not currently have a dedicated public website listed, "
+            f"We noticed {clean_biz} ({spec_label} in {city_label}) does not currently have a dedicated public website listed, "
             f"so potential customers searching online cannot easily review your offerings, timings, or enquiry flow. "
             f"Below is a brief proposal on how {company_name} can help."
         )
         findings_section = (
             "Key Opportunity:\n"
-            f"- No dedicated public website listed for {business_name} in {city_label}.\n"
+            f"- No dedicated public website listed for {clean_biz} in {city_label}.\n"
             "- Visitors looking to compare services or reach out directly have limited online visibility."
         )
         personalization_points = ["No public website listed", f"{spec_label} in {city_label}"]
     else:
         intro = (
-            f"We reviewed {business_name}'s online presence in {city_label} and put together a brief proposal "
+            f"We reviewed {clean_biz}'s online presence in {city_label} and put together a brief proposal "
             f"showing how {company_name} supports {spec_label} teams with faster digital operations and clearer customer journeys."
         )
         findings_section = (
@@ -186,10 +243,13 @@ def generate_outreach_draft(
     off_summary = (matched_offering or {}).get("summary") or ""
     features = [str(x).strip() for x in ((matched_offering or {}).get("key_features") or [])[:4] if str(x).strip()]
     benefits = [str(x).strip() for x in ((matched_offering or {}).get("benefits") or [])[:3] if str(x).strip()]
-    plan_items = list(dict.fromkeys(benefits + features))[:4]
+    if missing_checks:
+        plan_items = [str(c.get("recommendation") or "").strip() for c in missing_checks[:4] if str(c.get("recommendation") or "").strip()]
+    else:
+        plan_items = list(dict.fromkeys(benefits + features))[:4]
     if not plan_items:
         plan_items = [
-            f"Fix the highest-impact gaps identified above for {business_name}",
+            f"Fix the highest-impact gaps identified above for {clean_biz}",
             "Mobile-first experience with clear enquiry / WhatsApp actions",
             "Clean technical SEO, performance & security baseline",
         ]
@@ -198,7 +258,7 @@ def generate_outreach_draft(
     proposal_section = (
         f"Proposed Solution — {off_name}:\n"
         f"{summary_line}"
-        + "\n".join(f"- {item}" for item in plan_items)
+        + "\n".join(f"- {item}" for item in plan_items[:4])
         + url_line
     )
 
@@ -206,25 +266,27 @@ def generate_outreach_draft(
     if booking_url:
         cta = (
             f"Next Step:\n"
-            f"Reply 'yes' if you would like a tailored scope & timeline for {business_name}, "
+            f"Reply 'yes' if you would like a tailored scope & timeline for {clean_biz}, "
             f"or schedule a brief 15-minute walkthrough here: {booking_url}"
         )
     else:
         cta = (
             f"Next Step:\n"
-            f"Simply reply 'yes' to this email and we'll share a tailored scope, timeline, and priority fix list for {business_name} — no obligation."
+            f"Simply reply 'yes' to this email and we'll share a tailored scope, timeline, and priority fix list for {clean_biz} — no obligation."
         )
 
     subject = (
-        f"Website Proposal & Audit Report for {business_name}"
+        f"{off_name} Proposal for {clean_biz}"
+        if missing_checks
+        else f"Website Proposal & Audit Report for {clean_biz}"
         if audit_report_url
-        else f"{off_name} Proposal for {business_name}"
+        else f"{off_name} Proposal for {clean_biz}"
     )
 
     raw_body = f"{greeting}\n\n{intro}\n\n{findings_section}\n\n{proposal_section}\n\n{cta}"
     body = sanitize_outreach_body(
         raw_body,
-        business_name=business_name,
+        business_name=clean_biz,
         recipient_name=recipient_name,
         company_name=company_name,
         company_url=company_url,
@@ -232,7 +294,7 @@ def generate_outreach_draft(
     )
 
     return {
-        "value_proposition": f"Short proposal matching {off_name} to {business_name}'s observed findings",
+        "value_proposition": f"Short proposal matching {off_name} to {clean_biz}'s observed findings",
         "personalization_points": personalization_points,
         "email_subject": subject[:150],
         "email_body": body,
