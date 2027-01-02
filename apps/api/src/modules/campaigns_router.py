@@ -77,6 +77,24 @@ def list_campaigns(db: Session = Depends(get_db), _: User = Depends(get_current_
     return success_response([_serialize_campaign(c, db) for c in campaigns])
 
 
+def _sanitize_qualification_criteria(criteria: dict | None) -> dict:
+    """Validate URLs inside reference_links so only safe http(s) links are stored for campaign citations."""
+    out = dict(criteria or {})
+    if "messaging_prompt" in out:
+        out["messaging_prompt"] = str(out.get("messaging_prompt") or "").strip()[:1200]
+    if "reference_links" in out:
+        raw_links = out.get("reference_links") or []
+        if isinstance(raw_links, str):
+            raw_links = [line.strip() for line in raw_links.splitlines() if line.strip()]
+        clean_links: list[str] = []
+        for item in raw_links[:10]:
+            u = str(item or "").strip()[:500]
+            if u.lower().startswith(("http://", "https://")) and u not in clean_links:
+                clean_links.append(u)
+        out["reference_links"] = clean_links
+    return out
+
+
 @router.post("/campaigns", status_code=201)
 def create_campaign(payload: CampaignCreate, db: Session = Depends(get_db), user: User = Depends(require_roles("admin"))):
     # Spec rule: Always save new campaign as draft first (never auto-launch)
@@ -91,7 +109,7 @@ def create_campaign(payload: CampaignCreate, db: Session = Depends(get_db), user
         target_cities=payload.target_cities,
         specialties=payload.specialties,
         service_offering=payload.service_offering,
-        qualification_criteria=payload.qualification_criteria,
+        qualification_criteria=_sanitize_qualification_criteria(payload.qualification_criteria),
         daily_limit=payload.daily_limit if payload.daily_limit is not None else default_limit,
         budget_inr=payload.budget_inr,
         require_approval=True,
@@ -136,7 +154,7 @@ def update_campaign(
         camp.daily_limit = payload.daily_limit
     if payload.qualification_criteria is not None:
         merged = dict(camp.qualification_criteria or {})
-        merged.update(payload.qualification_criteria)
+        merged.update(_sanitize_qualification_criteria(payload.qualification_criteria))
         camp.qualification_criteria = merged
     if payload.budget_inr is not None:
         camp.budget_inr = payload.budget_inr

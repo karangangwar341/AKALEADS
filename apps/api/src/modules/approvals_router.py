@@ -402,6 +402,9 @@ def redraft_approval(
             camp = db.get(Campaign, cl.campaign_id)
     camp_offering = (camp.service_offering if camp else "") or (latest_audit.recommended_service if latest_audit else "Website & Custom Software Development")
     campaign_context = f"{camp.name}: {camp.description}".strip(": ") if camp else ""
+    camp_criteria = (camp.qualification_criteria or {}) if camp else {}
+    messaging_prompt = str(camp_criteria.get("messaging_prompt") or "").strip()
+    reference_links = list(camp_criteria.get("reference_links") or [])
 
     matched = match_best_offering(
         company_profile,
@@ -444,7 +447,7 @@ def redraft_approval(
     is_wa_appr = (appr.recipient_email or "").lower().startswith("whatsapp:") or (appr.compliance_checks or {}).get("channel") == "whatsapp"
     if is_wa_appr:
         from ai.services.personalization import generate_whatsapp_proposal
-        draft = generate_whatsapp_proposal(
+        res = gw.draft_whatsapp_proposal(
             business_name=lead.business_name,
             specialty=lead.specialty,
             city=lead.city,
@@ -452,11 +455,25 @@ def redraft_approval(
             campaign_checks=campaign_checks,
             online_presence=online_presence,
             has_website=bool((lead.website_url or "").strip()) and not bool(audit_metrics.get("is_social_only")),
+            messaging_prompt=messaging_prompt,
+            reference_links=reference_links,
+            company_profile=company_profile,
+            audit_report_url=audit_report_url,
+        )
+        draft = res.structured or generate_whatsapp_proposal(
+            business_name=lead.business_name,
+            specialty=lead.specialty,
+            city=lead.city,
+            service_offering=camp_offering,
+            campaign_checks=campaign_checks,
+            online_presence=online_presence,
+            has_website=bool((lead.website_url or "").strip()) and not bool(audit_metrics.get("is_social_only")),
+            messaging_prompt=messaging_prompt,
+            reference_links=reference_links,
             company_name=company_profile.get("company_name") or ws_cfg.get("sender_name") or "AKA Innovations",
             company_url=company_profile.get("website_url") or "https://www.akainnovations.com",
             audit_report_url=audit_report_url,
         )
-        res = type("LocalRes", (), {"provider": "local", "model": "whatsapp-template-v1", "prompt_tokens": 0, "completion_tokens": 0, "estimated_cost_inr": 0.0, "fallback_used": False})()
     else:
         res = gw.draft_outreach(
             business_name=lead.business_name,
@@ -468,6 +485,8 @@ def redraft_approval(
             audit_metrics=audit_metrics,
             campaign_checks=campaign_checks,
             online_presence=online_presence,
+            messaging_prompt=messaging_prompt,
+            reference_links=reference_links,
             company_profile=company_profile,
             matched_offering=matched,
             research_summary=latest_research.summary if latest_research else "",
@@ -488,6 +507,8 @@ def redraft_approval(
             audit_metrics=audit_metrics,
             campaign_checks=campaign_checks,
             online_presence=online_presence,
+            messaging_prompt=messaging_prompt,
+            reference_links=reference_links,
             company_profile=company_profile,
             matched_offering=matched,
             research_summary=latest_research.summary if latest_research else "",

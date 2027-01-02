@@ -129,3 +129,34 @@ def test_approving_whatsapp_proposal_never_queues_email_message():
         with SessionLocal() as db:
             from uuid import UUID
             assert db.query(Message).filter(Message.approval_id == UUID(appr_id)).count() == 0
+
+
+def test_whatsapp_and_campaign_sanitize_custom_prompt_and_reference_links():
+    from modules.campaigns_router import _sanitize_qualification_criteria
+
+    cleaned = _sanitize_qualification_criteria({
+        "messaging_prompt": "Mention we help stores stay aligned with official guidelines.",
+        "reference_links": [
+            "https://cdsco.gov.in/opencms/opencms/en/Home/",
+            "javascript:alert(1)",
+            "http://example.org/notice",
+            "https://cdsco.gov.in/opencms/opencms/en/Home/",
+        ],
+    })
+    assert cleaned["reference_links"] == [
+        "https://cdsco.gov.in/opencms/opencms/en/Home/",
+        "http://example.org/notice",
+    ]
+    wa = generate_whatsapp_proposal(
+        business_name="Basyl Pharmacy",
+        specialty="pharmacy",
+        city="Lucknow",
+        service_offering="Medicine Catalog & Pharmacist Portal",
+        has_website=False,
+        messaging_prompt=cleaned["messaging_prompt"],
+        reference_links=cleaned["reference_links"],
+        audit_report_url="https://admin.akainnovations.com/r/basyl-pharmacy-abc123def45678",
+    )
+    assert "official guidelines" in wa["email_body"].lower()
+    assert "https://cdsco.gov.in/opencms/opencms/en/Home/" in wa["email_body"]
+    assert "javascript:" not in wa["email_body"]

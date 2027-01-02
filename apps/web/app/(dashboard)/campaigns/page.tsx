@@ -18,6 +18,8 @@ const EMPTY_FORM = {
   daily_limit: 15,
   budget_inr: 0,
   website_filter: "any",
+  messaging_prompt: "",
+  reference_links: "",
 };
 
 export default function CampaignsPage() {
@@ -67,6 +69,10 @@ export default function CampaignsPage() {
       daily_limit: Number(c.daily_limit || wsSettings?.default_daily_limit || 15),
       budget_inr: Number(c.budget_inr || 0),
       website_filter: c.qualification_criteria?.website_filter || "any",
+      messaging_prompt: c.qualification_criteria?.messaging_prompt || "",
+      reference_links: Array.isArray(c.qualification_criteria?.reference_links)
+        ? c.qualification_criteria.reference_links.join("\n")
+        : "",
     });
     setShowForm(true);
     setNotice("");
@@ -82,13 +88,21 @@ export default function CampaignsPage() {
     e.preventDefault();
     setSaving(true);
     setNotice("");
-    const { website_filter, ...restForm } = form;
+    const { website_filter, messaging_prompt, reference_links, ...restForm } = form;
+    const cleanLinks = reference_links
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((s) => /^https?:\/\//i.test(s));
     const payload = {
       ...restForm,
       target_industry: form.target_industry.trim().toLowerCase().replace(/\s+/g, "_") || "general",
       target_cities: form.target_cities.split(",").map((s) => s.trim()).filter(Boolean),
       specialties: form.specialties.split(",").map((s) => s.trim().toLowerCase().replace(/\s+/g, "_")).filter(Boolean),
-      qualification_criteria: { website_filter },
+      qualification_criteria: {
+        website_filter,
+        messaging_prompt: messaging_prompt.trim(),
+        reference_links: cleanLinks,
+      },
     };
     try {
       if (editingId) {
@@ -251,6 +265,27 @@ export default function CampaignsPage() {
                   { value: "no_website_only", label: "No website only" },
                 ]}
               />
+            </div>
+          </div>
+          <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+            <div>
+              <label className="label">Message Style / Custom AI Prompt (Email &amp; WhatsApp)</label>
+              <textarea
+                className="input min-h-[82px] text-xs"
+                value={form.messaging_prompt}
+                onChange={(e) => setForm({ ...form, messaging_prompt: e.target.value })}
+                placeholder="e.g. Mention that per applicable government guidelines, we can help them set up a compliant public portal with verified details. Keep the tone helpful, never threatening."
+              />
+            </div>
+            <div>
+              <label className="label">Official Reference / Guideline Links (one https:// URL per line)</label>
+              <textarea
+                className="input min-h-[82px] text-xs font-mono"
+                value={form.reference_links}
+                onChange={(e) => setForm({ ...form, reference_links: e.target.value })}
+                placeholder={"https://official-gov-portal.gov.in/guideline-page\nhttps://..."}
+              />
+              <p className="text-[11px] text-slate-500 mt-1">Only links you provide here are cited — the AI will never invent circular numbers or URLs.</p>
             </div>
           </div>
           <div className="md:col-span-2 flex justify-end gap-2">

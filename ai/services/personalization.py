@@ -120,6 +120,8 @@ def generate_outreach_draft(
     audit_metrics: dict[str, Any] | None = None,
     campaign_checks: list[dict[str, Any]] | None = None,
     online_presence: dict[str, Any] | None = None,
+    messaging_prompt: str = "",
+    reference_links: list[str] | None = None,
     company_profile: dict[str, Any] | None = None,
     matched_offering: dict[str, Any] | None = None,
     research_summary: str = "",
@@ -265,6 +267,13 @@ def generate_outreach_draft(
     )
 
     # 3. Clear Next Step
+    clean_refs = [str(u).strip() for u in (reference_links or [])[:5] if str(u).strip().lower().startswith(("http://", "https://"))]
+    ref_section = ""
+    if clean_refs:
+        ref_section = "Reference Guidelines:\n" + "\n".join(f"- {u}" for u in clean_refs)
+    elif messaging_prompt.strip():
+        ref_section = f"Focus Note:\n{messaging_prompt.strip()[:320]}"
+
     if booking_url:
         cta = (
             f"Next Step:\n"
@@ -285,7 +294,11 @@ def generate_outreach_draft(
         else f"{off_name} Proposal for {clean_biz}"
     )
 
-    raw_body = f"{greeting}\n\n{intro}\n\n{findings_section}\n\n{proposal_section}\n\n{cta}"
+    parts = [greeting, intro, findings_section, proposal_section]
+    if ref_section:
+        parts.append(ref_section)
+    parts.append(cta)
+    raw_body = "\n\n".join(parts)
     body = sanitize_outreach_body(
         raw_body,
         business_name=clean_biz,
@@ -324,13 +337,16 @@ def generate_whatsapp_proposal(
     campaign_checks: list[dict[str, Any]] | None = None,
     online_presence: dict[str, Any] | None = None,
     has_website: bool = False,
+    messaging_prompt: str = "",
+    reference_links: list[str] | None = None,
     company_name: str = "AKA Innovations",
     company_url: str = "https://www.akainnovations.com",
     audit_report_url: str = "",
 ) -> dict[str, Any]:
     """
-    Concise, plain-text WhatsApp proposal (70-120 words) designed for direct outreach when a business
-    has NO email (or NO website yet). Frames missing website positively as a growth opportunity.
+    Concise, plain-text WhatsApp proposal (70-140 words) designed for direct outreach when a business
+    has NO email (or NO website yet). Frames missing website positively as a growth opportunity
+    and includes any campaign-defined messaging guidance & verified reference links.
     """
     clean_biz = _clean_business_label(business_name)
     city_label = city.strip() or "your city"
@@ -354,10 +370,19 @@ def generate_whatsapp_proposal(
         )
 
     bullets = "\n".join(f"- {item}" for item in feature_bullets)
+    clean_refs = [str(u).strip() for u in (reference_links or [])[:3] if str(u).strip().lower().startswith(("http://", "https://"))]
+    guidance_line = ""
+    if messaging_prompt.strip():
+        guidance_line = f"\n\n{messaging_prompt.strip()[:280]}"
+    ref_line = ""
+    if clean_refs:
+        ref_line = "\nReference link" + ("s" if len(clean_refs) > 1 else "") + ":\n" + "\n".join(clean_refs)
     report_line = f"\n\nQuick view-only report: {audit_report_url}" if audit_report_url else ""
     url_line = f"\n{company_url}" if company_url else ""
     body = (
-        f"{opener}\n\n"
+        f"{opener}"
+        f"{guidance_line}"
+        f"{ref_line}\n\n"
         f"We help businesses like yours launch {service_offering}:\n"
         f"{bullets}"
         f"{report_line}\n\n"

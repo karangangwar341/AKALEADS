@@ -622,6 +622,9 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
                 camp = db.get(Campaign, cl.campaign_id)
         campaign_context = f"{camp.name}: {camp.description}".strip(": ") if camp else ""
         camp_offering = (camp.service_offering if camp else "") or service_offering
+        camp_criteria = (camp.qualification_criteria or {}) if camp else {}
+        messaging_prompt = str(camp_criteria.get("messaging_prompt") or "").strip()
+        reference_links = list(camp_criteria.get("reference_links") or [])
 
         from database.models import Contact
         from security.share_links import build_audit_share_url
@@ -662,6 +665,8 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
                 audit_metrics=audit_metrics,
                 campaign_checks=campaign_checks,
                 online_presence=online_presence,
+                messaging_prompt=messaging_prompt,
+                reference_links=reference_links,
                 company_profile=company_profile,
                 matched_offering=matched_offering,
                 research_summary=research_summary,
@@ -682,6 +687,8 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
                 audit_metrics=audit_metrics,
                 campaign_checks=campaign_checks,
                 online_presence=online_presence,
+                messaging_prompt=messaging_prompt,
+                reference_links=reference_links,
                 company_profile=company_profile,
                 matched_offering=matched_offering,
                 research_summary=research_summary,
@@ -816,8 +823,12 @@ def _node_create_approval_record(state: ProspectState) -> dict[str, Any]:
             ).first()
             meta = (latest_audit.page_metadata or {}) if latest_audit else {}
             camp = db.get(Campaign, campaign_id) if campaign_id else None
+            camp_criteria = (camp.qualification_criteria or {}) if camp else {}
+            wa_prompt = str(camp_criteria.get("messaging_prompt") or "").strip()
+            wa_refs = list(camp_criteria.get("reference_links") or [])
             wa_url = build_audit_share_url(latest_audit.id, db=db, business_name=lead.business_name, ttl_days=60, created_by="langgraph-runtime") if latest_audit else ""
-            wa_draft = generate_whatsapp_proposal(
+            wa_gw = _build_gateway()
+            wa_res = wa_gw.draft_whatsapp_proposal(
                 business_name=lead.business_name,
                 specialty=lead.specialty,
                 city=lead.city,
@@ -825,6 +836,21 @@ def _node_create_approval_record(state: ProspectState) -> dict[str, Any]:
                 campaign_checks=meta.get("campaign_checks") or [],
                 online_presence=meta.get("online_presence") or None,
                 has_website=bool((lead.website_url or "").strip()) and not bool(meta.get("is_social_only")),
+                messaging_prompt=wa_prompt,
+                reference_links=wa_refs,
+                company_profile=load_company_profile(db),
+                audit_report_url=wa_url,
+            )
+            wa_draft = wa_res.structured or generate_whatsapp_proposal(
+                business_name=lead.business_name,
+                specialty=lead.specialty,
+                city=lead.city,
+                service_offering=(camp.service_offering if camp else "") or state.get("service_offering") or "Custom Business Website",
+                campaign_checks=meta.get("campaign_checks") or [],
+                online_presence=meta.get("online_presence") or None,
+                has_website=bool((lead.website_url or "").strip()) and not bool(meta.get("is_social_only")),
+                messaging_prompt=wa_prompt,
+                reference_links=wa_refs,
                 audit_report_url=wa_url,
             )
             draft = wa_draft
