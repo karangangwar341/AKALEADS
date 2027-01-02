@@ -31,6 +31,7 @@ from database.models import (
     Campaign,
     CampaignLead,
     Lead,
+    LeadSource,
     ProviderUsage,
     ProviderAccount,
     ResearchFinding,
@@ -212,6 +213,19 @@ def _node_crawl_and_audit_website(state: ProspectState) -> dict[str, Any]:
             if cl:
                 camp = db.get(Campaign, cl.campaign_id)
         camp_ctx = build_campaign_context_dict(camp)
+        lead_sources_rows = list(db.scalars(select(LeadSource).where(LeadSource.lead_id == lead.id)).all())
+        lead_ctx = {
+            "business_name": lead.business_name,
+            "city": lead.city,
+            "specialty": lead.specialty,
+            "email": lead.email or "",
+            "lead_sources": [
+                {"provider": s.provider, "source_url": s.source_url, "raw_reference": s.raw_reference or {}}
+                for s in lead_sources_rows
+            ],
+            "enable_web_search": bool(settings.search_enable_ddgs and not state.get("skip_live_crawl")),
+            "enable_dns_check": True,
+        }
         res = _run_coro_sync(
             run_website_audit(
                 lead.website_url,
@@ -221,6 +235,7 @@ def _node_crawl_and_audit_website(state: ProspectState) -> dict[str, Any]:
                 use_browser_fallback=settings.crawl_use_browser_fallback,
                 browser_timeout_ms=settings.crawl_browser_timeout_ms,
                 campaign_context=camp_ctx,
+                lead_context=lead_ctx,
             )
         )
         audit = WebsiteAudit(
@@ -510,10 +525,12 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
         ).first()
         audit_metrics: dict[str, Any] = {}
         campaign_checks: list[dict[str, Any]] = []
+        online_presence: dict[str, Any] | None = None
         if latest_audit:
             meta = latest_audit.page_metadata or {}
             psi = meta.get("pagespeed") or {}
             campaign_checks = list(meta.get("campaign_checks") or [])
+            online_presence = meta.get("online_presence") or None
             audit_metrics = {
                 "overall_score": latest_audit.overall_score,
                 "performance_score": psi.get("performance_score"),
@@ -593,6 +610,7 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
                 has_website=bool(lead.website_url),
                 audit_metrics=audit_metrics,
                 campaign_checks=campaign_checks,
+                online_presence=online_presence,
                 company_profile=company_profile,
                 matched_offering=matched_offering,
                 research_summary=research_summary,
@@ -612,6 +630,7 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
                 has_website=bool(lead.website_url),
                 audit_metrics=audit_metrics,
                 campaign_checks=campaign_checks,
+                online_presence=online_presence,
                 company_profile=company_profile,
                 matched_offering=matched_offering,
                 research_summary=research_summary,
@@ -662,6 +681,7 @@ def _node_draft_evidence_outreach(state: ProspectState) -> dict[str, Any]:
                 has_website=bool(lead.website_url),
                 audit_metrics=audit_metrics,
                 campaign_checks=campaign_checks,
+                online_presence=online_presence,
                 company_profile=company_profile,
                 matched_offering=matched_offering,
                 research_summary=research_summary,
@@ -735,7 +755,7 @@ def _node_create_approval_record(state: ProspectState) -> dict[str, Any]:
         prioritized_findings = sorted(
             findings,
             key=lambda x: (
-                0 if x.get("category") == "campaign_fit" else 1,
+                0 if x.get("category") == "campaign_fit" else (1 if x.get("category") == "online_presence" else 2),
                 {"high": 0, "medium": 1, "low": 2, "info": 3}.get(str(x.get("severity") or "info").lower(), 3),
             ),
         )

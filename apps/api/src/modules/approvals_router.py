@@ -346,10 +346,12 @@ def redraft_approval(
     findings: list[dict] = []
     audit_metrics: dict = {}
     campaign_checks: list[dict] = []
+    online_presence: dict | None = None
     if latest_audit:
         meta = latest_audit.page_metadata or {}
         psi = meta.get("pagespeed") or {}
         campaign_checks = list(meta.get("campaign_checks") or [])
+        online_presence = meta.get("online_presence") or None
         audit_metrics = {
             "overall_score": latest_audit.overall_score,
             "performance_score": psi.get("performance_score"),
@@ -434,6 +436,7 @@ def redraft_approval(
         has_website=bool(lead.website_url),
         audit_metrics=audit_metrics,
         campaign_checks=campaign_checks,
+        online_presence=online_presence,
         company_profile=company_profile,
         matched_offering=matched,
         research_summary=latest_research.summary if latest_research else "",
@@ -453,6 +456,7 @@ def redraft_approval(
         has_website=bool(lead.website_url),
         audit_metrics=audit_metrics,
         campaign_checks=campaign_checks,
+        online_presence=online_presence,
         company_profile=company_profile,
         matched_offering=matched,
         research_summary=latest_research.summary if latest_research else "",
@@ -470,7 +474,7 @@ def redraft_approval(
     prioritized_findings = sorted(
         findings,
         key=lambda x: (
-            0 if x.get("category") == "campaign_fit" else 1,
+            0 if x.get("category") == "campaign_fit" else (1 if x.get("category") == "online_presence" else 2),
             {"high": 0, "medium": 1, "low": 2, "info": 3}.get(str(x.get("severity") or "info").lower(), 3),
         ),
     )

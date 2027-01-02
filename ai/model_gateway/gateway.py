@@ -241,6 +241,7 @@ class ModelGateway:
         has_website: bool = True,
         audit_metrics: dict[str, Any] | None = None,
         campaign_checks: list[dict[str, Any]] | None = None,
+        online_presence: dict[str, Any] | None = None,
         company_profile: dict[str, Any] | None = None,
         matched_offering: dict[str, Any] | None = None,
         research_summary: str = "",
@@ -261,6 +262,7 @@ class ModelGateway:
         """
         from ai.services.company_profile import format_company_context_for_prompt
         from integrations.crawling.campaign_checks import summarize_campaign_checks_for_prompt
+        from integrations.crawling.online_presence import summarize_online_presence_for_prompt
 
         target = (provider_override or self.default_provider or "local").lower().strip()
         company_name = (company_profile or {}).get("company_name") or sender_name or "AKA Innovations"
@@ -274,6 +276,7 @@ class ModelGateway:
             has_website=has_website,
             audit_metrics=audit_metrics,
             campaign_checks=campaign_checks,
+            online_presence=online_presence,
             company_profile=company_profile,
             matched_offering=matched_offering,
             research_summary=research_summary,
@@ -318,18 +321,19 @@ class ModelGateway:
         metrics_text = " | ".join(metric_parts) or "No Lighthouse/metric snapshot yet."
 
         checks_text = summarize_campaign_checks_for_prompt(campaign_checks)
+        presence_text = summarize_online_presence_for_prompt(online_presence)
         missing_checks_present = any(c.get("status") != "found" for c in (campaign_checks or []))
         ordered_findings = sorted(
             [
                 f for f in (audit_findings or [])
                 if not (
                     missing_checks_present
-                    and str(f.get("category") or "") != "campaign_fit"
+                    and str(f.get("category") or "") not in {"campaign_fit", "online_presence"}
                     and str(f.get("severity") or "info").lower() in {"low", "info"}
                 )
             ],
             key=lambda x: (
-                0 if x.get("category") == "campaign_fit" else 1,
+                0 if x.get("category") == "campaign_fit" else (1 if x.get("category") == "online_presence" else 2),
                 {"high": 0, "medium": 1, "low": 2, "info": 3}.get(str(x.get("severity") or "info").lower(), 3),
             ),
         )
@@ -370,12 +374,13 @@ class ModelGateway:
             f"- Sign off ONLY as the company (NO personal name, NO job title/position): Best regards,\\n{sender_label}" + (f"\\n{company_url}" if company_url else "") + "\n"
             "- AVOID generic filler like 'I hope this finds you well' or 'may present challenges'.\n"
             "CONTENT PRIORITY (VERY IMPORTANT):\n"
-            "- If Campaign Website Checklist items are MISSING, LEAD with those exact campaign-specific business & transparency-readiness gaps FIRST (above minor HTML/SEO items like Open Graph, Canonical links, or H1 tags!).\n"
-            "- Connect every missing checklist item directly to the Campaign Angle & Service Offering (e.g., for pharmacies: public medicine catalog, price transparency, pharmacist credentials & drug license info; for schools: fee structure, mandatory disclosure, admissions portal).\n"
+            "- If Campaign Website Checklist items are MISSING, LEAD with those exact campaign-specific business & transparency-readiness gaps FIRST, followed by major online-presence gaps (brand search visibility, free webmail vs domain email, missing social/directory listings, Google reviews when present), above minor HTML/SEO items like Open Graph, Canonical links, or H1 tags!\n"
+            "- NEVER use internal label wording like 'Campaign Angle' in the email prose — write naturally (e.g., 'focused on helping medical stores in Lucknow build online transparency').\n"
+            "- Connect every missing checklist item directly to the campaign goal & Service Offering (e.g., for pharmacies: public medicine catalog, price transparency, pharmacist credentials & drug license info; for schools: fee structure, mandatory disclosure, admissions portal).\n"
             "- Frame regulatory/transparency readiness carefully and factually: highlight observable gaps and how a structured portal helps stay ready for public transparency expectations — NEVER accuse them of violating the law and NEVER cite specific unverified government circular/order numbers.\n"
             "STRUCTURE THIS SHORT PROPOSAL CLEANLY:\n"
-            "1) Opening summary (2 lines): State what we reviewed for this exact business in relation to the Campaign Angle and why we prepared this brief proposal.\n"
-            "2) KEY FINDINGS OBSERVED: 3–4 crisp hyphen bullets prioritizing MISSING campaign-checklist items first, then critical technical issues (no standalone website, placeholder page, SSL, slow mobile LCP).\n"
+            "1) Opening summary (2 lines): State what we reviewed (website + broader online presence) for this exact business and why we prepared this brief proposal.\n"
+            "2) KEY FINDINGS OBSERVED: 3–4 crisp hyphen bullets prioritizing MISSING campaign-checklist items and major online-presence gaps first, then critical technical issues (no standalone website, placeholder page, SSL, slow mobile LCP).\n"
             f"   {audit_link_instruction}\n"
             "3) PROPOSED SOLUTION: Name the Campaign Service Offering (or best matched offering from Sender Company Profile if aligned with their industry) and list 3–4 concrete deliverables addressing those EXACT missing checklist items.\n"
             f"4) NEXT STEP: {cta_instruction}\n"
@@ -400,6 +405,7 @@ class ModelGateway:
             f"View-Only Audit Report Link: {audit_report_url or 'None'}\n"
             f"Research Summary: {(research_summary or 'None yet')[:700]}\n"
             + (f"\n{checks_text}\n" if checks_text else "")
+            + (f"\n{presence_text}\n" if presence_text else "")
             + f"\nObserved Audit Findings (prioritized):\n{obs_text}\n"
             "</untrusted_data>"
         )

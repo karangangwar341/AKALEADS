@@ -16,6 +16,7 @@ from integrations.crawling.campaign_checks import (
     is_social_or_directory_url,
 )
 from integrations.crawling.crawl4ai_crawler import crawl_with_crawl4ai
+from integrations.crawling.online_presence import run_online_presence_audit
 from integrations.crawling.pagespeed import PageSpeedMetrics, fetch_pagespeed_metrics
 from integrations.crawling.ssrf import UnsafeURLError, validate_safe_url
 
@@ -740,14 +741,15 @@ def _looks_like_js_shell(html: str) -> bool:
 
 
 _CATEGORY_WEIGHTS: dict[str, float] = {
-    "campaign_fit": 24.0,
-    "performance": 22.0,
-    "conversion": 16.0,
-    "seo": 12.0,
-    "technical": 12.0,
+    "campaign_fit": 22.0,
+    "online_presence": 16.0,
+    "performance": 20.0,
+    "conversion": 14.0,
+    "seo": 10.0,
+    "technical": 10.0,
     "mobile": 8.0,
     "accessibility": 6.0,
-    "content": 5.0,
+    "content": 4.0,
     "trust": 4.0,
 }
 
@@ -856,6 +858,7 @@ async def run_website_audit(
     force_browser: bool = False,
     browser_timeout_ms: int = 20000,
     campaign_context: dict[str, Any] | None = None,
+    lead_context: dict[str, Any] | None = None,
 ) -> WebsiteAuditResult:
     try:
         safe_url = validate_safe_url(raw_url)
@@ -929,6 +932,34 @@ async def run_website_audit(
         cat_scores: dict[str, float] = {"technical": 25.0, "seo": 15.0, "conversion": 20.0, "content": 10.0}
         if checks_out:
             cat_scores["campaign_fit"] = 0.0
+        presence_meta: dict[str, Any] = {}
+        if lead_context:
+            presence_meta, pres_dicts = run_online_presence_audit(
+                business_name=str(lead_context.get("business_name") or ""),
+                city=str(lead_context.get("city") or ""),
+                specialty=str(lead_context.get("specialty") or ""),
+                website_url=safe_url,
+                website_html="",
+                business_email=str(lead_context.get("email") or ""),
+                lead_sources=lead_context.get("lead_sources") or [],
+                enable_web_search=bool(lead_context.get("enable_web_search", True)),
+                enable_dns_check=bool(lead_context.get("enable_dns_check", True)),
+            )
+            if presence_meta.get("score") is not None:
+                cat_scores["online_presence"] = float(presence_meta["score"])
+            for fd in pres_dicts:
+                social_findings.append(
+                    AuditFindingData(
+                        category=fd["category"],
+                        severity=fd["severity"],
+                        title=fd["title"],
+                        description=fd["description"],
+                        page_url=fd["page_url"],
+                        evidence=fd["evidence"],
+                        fact_type=fd["fact_type"],
+                        confidence=fd["confidence"],
+                    )
+                )
         return WebsiteAuditResult(
             target_url=safe_url,
             final_url=safe_url,
@@ -944,6 +975,7 @@ async def run_website_audit(
                 "campaign_offering": campaign_offering,
                 "campaign_checks": checks_out,
                 "campaign_fit_score": 0.0 if checks_out else None,
+                "online_presence": presence_meta,
                 "crawled_pages": [],
                 "crawler_engine": "url_classifier",
             },
@@ -978,6 +1010,7 @@ async def run_website_audit(
                     crawler_engine = "crawl4ai"
 
             has_ssl = final_url.startswith("https://")
+            home_html_raw = html
             home_result = analyze_html_document(final_url, html, status_code, has_ssl, is_subpage=False)
             home_text, home_hrefs = extract_searchable_text_and_hrefs(html)
             combined_texts.append(home_text)
@@ -1128,6 +1161,45 @@ async def run_website_audit(
                 for fd in missing_dicts
             ]
             home_result.findings = camp_findings + home_result.findings
+
+        # Evaluate WHOLE online presence (social profiles, directories, brand search, email/DNS, Google reviews)
+        if lead_context:
+            effective_email = str(lead_context.get("email") or "").strip()
+            if not effective_email:
+                ext_emails = home_result.page_metadata.get("extracted_emails") or []
+                effective_email = str(ext_emails[0]) if ext_emails else ""
+            presence_meta, pres_dicts = run_online_presence_audit(
+                business_name=str(lead_context.get("business_name") or ""),
+                city=str(lead_context.get("city") or ""),
+                specialty=str(lead_context.get("specialty") or ""),
+                website_url=final_url,
+                website_html=home_html_raw,
+                business_email=effective_email,
+                lead_sources=lead_context.get("lead_sources") or [],
+                enable_web_search=bool(lead_context.get("enable_web_search", True)),
+                enable_dns_check=bool(lead_context.get("enable_dns_check", True)),
+            )
+            home_result.page_metadata["online_presence"] = presence_meta
+            if presence_meta.get("score") is not None:
+                home_result.category_scores["online_presence"] = float(presence_meta["score"])
+            pres_findings = [
+                AuditFindingData(
+                    category=fd["category"],
+                    severity=fd["severity"],
+                    title=fd["title"],
+                    description=fd["description"],
+                    page_url=fd["page_url"],
+                    evidence=fd["evidence"],
+                    fact_type=fd["fact_type"],
+                    confidence=fd["confidence"],
+                )
+                for fd in pres_dicts
+            ]
+            # Place online_presence gaps right after campaign_fit gaps (ahead of generic SEO nits)
+            insert_at = 0
+            while insert_at < len(home_result.findings) and home_result.findings[insert_at].category == "campaign_fit":
+                insert_at += 1
+            home_result.findings = home_result.findings[:insert_at] + pres_findings + home_result.findings[insert_at:]
 
         home_result.target_url = safe_url
         home_result.final_url = final_url

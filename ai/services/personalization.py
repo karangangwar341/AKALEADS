@@ -119,6 +119,7 @@ def generate_outreach_draft(
     has_website: bool = True,
     audit_metrics: dict[str, Any] | None = None,
     campaign_checks: list[dict[str, Any]] | None = None,
+    online_presence: dict[str, Any] | None = None,
     company_profile: dict[str, Any] | None = None,
     matched_offering: dict[str, Any] | None = None,
     research_summary: str = "",
@@ -175,7 +176,7 @@ def generate_outreach_draft(
     ordered_findings = sorted(
         list(audit_findings or []),
         key=lambda x: (
-            0 if x.get("category") == "campaign_fit" else 1,
+            0 if x.get("category") == "campaign_fit" else (1 if x.get("category") == "online_presence" else 2),
             {"high": 0, "medium": 1, "low": 2, "info": 3}.get(str(x.get("severity") or "info").lower(), 3),
         ),
     )
@@ -184,7 +185,7 @@ def generate_outreach_draft(
             break
         sev_lower = str(f.get("severity") or "info").lower()
         # Don't pad emails with low-severity SEO nits when campaign-fit gaps already tell the real story
-        if missing_checks and sev_lower in {"low", "info"} and f.get("category") != "campaign_fit":
+        if missing_checks and sev_lower in {"low", "info"} and f.get("category") not in {"campaign_fit", "online_presence"}:
             continue
         title = str(f.get("title") or "").strip()
         if any(title.lower().replace("missing:", "").strip() in b.lower() for b in bullets):
@@ -204,8 +205,9 @@ def generate_outreach_draft(
             if missing_checks
             else ""
         )
+        scope_label = "website and online presence" if online_presence else "online presence"
         intro = (
-            f"We completed an automated review of {clean_biz}'s online presence in {city_label}{score_str} "
+            f"We completed an automated review of {clean_biz}'s {scope_label} in {city_label}{score_str} "
             f"focused on {service_offering}{readiness_clause}. "
             f"Below is a short proposal outlining the gaps observed and how {company_name} can help."
         )

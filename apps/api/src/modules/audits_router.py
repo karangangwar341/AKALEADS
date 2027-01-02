@@ -16,7 +16,7 @@ from ai.services.scoring import calculate_opportunity_score
 from config import get_settings
 from core.exceptions import AppError, NotFoundError, UnauthorizedError
 from core.responses import success_response
-from database.models import Activity, AnalyticsEvent, AuditFinding, AuditLog, Campaign, CampaignLead, Lead, ProviderUsage, SuppressionEntry, User, WebsiteAudit
+from database.models import Activity, AnalyticsEvent, AuditFinding, AuditLog, Campaign, CampaignLead, Lead, LeadSource, ProviderUsage, SuppressionEntry, User, WebsiteAudit
 from database.session import get_db
 from dependencies import get_current_user, require_roles
 from integrations.crawling.auditor import run_website_audit
@@ -246,6 +246,7 @@ def get_public_shared_audit(token: str, response: Response, db: Session = Depend
         "campaign_name": meta.get("campaign_name", ""),
         "campaign_checks": list(meta.get("campaign_checks") or []),
         "campaign_fit_score": meta.get("campaign_fit_score"),
+        "online_presence": meta.get("online_presence") or None,
         "completed_at": audit.completed_at.isoformat() if audit.completed_at else None,
         "findings": [
             {
@@ -299,6 +300,19 @@ async def create_lead_audit(lead_id: UUID, payload: RunAuditRequest | None = Non
         ).first()
         if cl:
             camp = db.get(Campaign, cl.campaign_id)
+    lead_sources_rows = list(db.scalars(select(LeadSource).where(LeadSource.lead_id == lead.id)).all())
+    lead_ctx = {
+        "business_name": lead.business_name,
+        "city": lead.city,
+        "specialty": lead.specialty,
+        "email": lead.email or "",
+        "lead_sources": [
+            {"provider": s.provider, "source_url": s.source_url, "raw_reference": s.raw_reference or {}}
+            for s in lead_sources_rows
+        ],
+        "enable_web_search": bool(settings.search_enable_ddgs),
+        "enable_dns_check": True,
+    }
     result = await run_website_audit(
         target_url,
         timeout_seconds=settings.crawl_timeout_seconds,
@@ -309,6 +323,7 @@ async def create_lead_audit(lead_id: UUID, payload: RunAuditRequest | None = Non
         force_browser=bool(payload and payload.force_browser),
         browser_timeout_ms=settings.crawl_browser_timeout_ms,
         campaign_context=build_campaign_context_dict(camp),
+        lead_context=lead_ctx,
     )
 
     audit = WebsiteAudit(

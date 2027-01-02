@@ -56,6 +56,7 @@ export default function SharedAuditReportPage() {
   const score = data.overall_score;
   const campaignChecks: any[] = Array.isArray(data.campaign_checks) ? data.campaign_checks : [];
   const foundChecks = campaignChecks.filter((c) => c.status === "found").length;
+  const op: any = data.online_presence || null;
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 py-10 px-4 sm:px-6">
@@ -166,6 +167,84 @@ export default function SharedAuditReportPage() {
                   </div>
                 );
               })}
+            </div>
+          </section>
+        )}
+
+        {op && (
+          <section className="rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-300">
+                  Online Presence &amp; Digital Footprint
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Brand search visibility, social profiles, directories, domain email trust &amp; reviews
+                </p>
+              </div>
+              <span className="text-xs font-semibold tabular-nums rounded-full border border-slate-700 bg-slate-800 px-3 py-1 text-slate-200">
+                {op.score ?? "—"}/100
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+                <div className="text-slate-400 mb-1">Brand Search Rank</div>
+                <div className="font-semibold text-white">
+                  {op.search_visibility?.official_site_rank
+                    ? `#${op.search_visibility.official_site_rank} in top results`
+                    : op.search_visibility?.status === "checked"
+                    ? "Not in top 8"
+                    : "Not checked"}
+                </div>
+                {op.search_visibility?.directory_outranks_site && (
+                  <div className="text-[11px] text-amber-300 mt-0.5">Directories rank ahead</div>
+                )}
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+                <div className="text-slate-400 mb-1">Social Profiles</div>
+                {(op.social_profiles || []).length > 0 ? (
+                  <div className="flex flex-wrap gap-1">
+                    {op.social_profiles.map((s: any) => (
+                      <span key={s.platform} className="rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 px-1.5 py-0.5 font-medium">
+                        {s.platform}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="font-semibold text-rose-300">None detected</div>
+                )}
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+                <div className="text-slate-400 mb-1">Email &amp; Domain Trust</div>
+                <div className="font-semibold text-white">
+                  {op.email_domain_trust?.uses_free_webmail
+                    ? "Free webmail"
+                    : op.email_domain_trust?.email_type === "custom_domain"
+                    ? "Custom domain"
+                    : "Not listed"}
+                </div>
+                {op.email_domain_trust?.dns_status === "checked" && (
+                  <div className="text-[11px] text-slate-400 mt-0.5">
+                    MX {op.email_domain_trust.has_mx ? "✓" : "✗"} · SPF {op.email_domain_trust.has_spf ? "✓" : "✗"} · DMARC {op.email_domain_trust.has_dmarc ? "✓" : "✗"}
+                  </div>
+                )}
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+                <div className="text-slate-400 mb-1">Google Reviews</div>
+                {op.google_business?.status === "available" ? (
+                  <div className="font-semibold text-white">
+                    {op.google_business.rating ?? "—"}★ ({op.google_business.reviews_count ?? "—"})
+                  </div>
+                ) : (
+                  <div className="text-slate-400">No snapshot yet</div>
+                )}
+              </div>
+            </div>
+            <div className="text-xs text-slate-400">
+              <span className="font-medium text-slate-300">Directory listings:</span>{" "}
+              {(op.directory_listings || []).length > 0
+                ? op.directory_listings.map((d: any) => d.platform).join(", ")
+                : "None detected in top results"}
             </div>
           </section>
         )}

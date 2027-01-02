@@ -60,6 +60,28 @@ def render_audit_html_report(audit: dict[str, Any]) -> str:
         camp_title = escape(str((audit.get("page_metadata") or {}).get("campaign_name") or "Campaign Requirements"))
         checks_html = f'<section><h2>Campaign &amp; Readiness Checklist — {camp_title} ({found_cnt}/{len(campaign_checks)} detected)</h2>{"".join(rows)}</section>'
 
+    op = (audit.get("page_metadata") or {}).get("online_presence") or {}
+    presence_html = ""
+    if op:
+        socials = ", ".join(escape(str(s.get("platform") or "")) for s in (op.get("social_profiles") or [])) or "None detected"
+        dirs = ", ".join(escape(str(d.get("platform") or "")) for d in (op.get("directory_listings") or [])) or "None in top results"
+        vis = op.get("search_visibility") or {}
+        rank_txt = f"#{vis['official_site_rank']}" if vis.get("official_site_rank") else ("Not in top 8" if vis.get("status") == "checked" else "Not checked")
+        dns_i = op.get("email_domain_trust") or {}
+        email_txt = "Free webmail" if dns_i.get("uses_free_webmail") else ("Custom domain" if dns_i.get("email_type") == "custom_domain" else "Not listed")
+        gbp = op.get("google_business") or {}
+        gbp_txt = f"{gbp.get('rating', '—')}★ ({gbp.get('reviews_count', '—')} reviews)" if gbp.get("status") == "available" else "No Maps snapshot"
+        presence_html = (
+            f'<section><h2>Online Presence &amp; Digital Footprint (Score: {escape(str(op.get("score", "—")))}/100)</h2>'
+            '<div class="grid4">'
+            f'<div class="kpi"><small>Brand Search Rank</small><strong>{escape(rank_txt)}</strong></div>'
+            f'<div class="kpi"><small>Social Profiles</small><strong style="font-size:13px">{socials}</strong></div>'
+            f'<div class="kpi"><small>Email Trust</small><strong style="font-size:13px">{escape(email_txt)}</strong></div>'
+            f'<div class="kpi"><small>Google Reviews</small><strong style="font-size:13px">{escape(gbp_txt)}</strong></div>'
+            '</div>'
+            f'<p class="sub" style="margin-top:8px"><strong>Directory Listings:</strong> {dirs}</p></section>'
+        )
+
     finding_blocks = []
     for f in audit.get("findings") or []:
         sev = escape(str(f.get("severity") or "info").lower())
@@ -141,6 +163,7 @@ def render_audit_html_report(audit: dict[str, Any]) -> str:
     </section>
     {psi_html}
     {checks_html}
+    {presence_html}
     <section>
       <h2>Category Scores</h2>
       {"".join(category_rows) or '<p class="sub">No category scores recorded.</p>'}
