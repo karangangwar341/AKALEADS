@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { CheckCircle2, ExternalLink, Globe, ShieldAlert, ShieldCheck } from "lucide-react";
-import { safeHref } from "@/lib/api";
+import { getToken, safeHref } from "@/lib/api";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
 
@@ -18,7 +18,15 @@ export default function SharedAuditReportPage() {
 
   useEffect(() => {
     if (!token) return;
-    fetch(`${API_BASE}/public/audits/${encodeURIComponent(token)}`)
+    const authToken = getToken();
+    const qs =
+      typeof window !== "undefined" && new URLSearchParams(window.location.search).get("preview") === "1"
+        ? "?preview=1"
+        : "";
+    fetch(`${API_BASE}/public/audits/${encodeURIComponent(token)}${qs}`, {
+      credentials: "include",
+      headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+    })
       .then(async (r) => {
         const json = await r.json().catch(() => ({}));
         if (!r.ok || json.success === false) {
@@ -61,6 +69,11 @@ export default function SharedAuditReportPage() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 py-10 px-4 sm:px-6">
       <div className="max-w-4xl mx-auto space-y-6">
+        {data.is_internal_preview && (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-200 flex items-center justify-between gap-2">
+            <span><strong>Internal Preview</strong> — your view is not counted and will not mark this outreach as opened.</span>
+          </div>
+        )}
         <header className="rounded-2xl border border-slate-800 bg-slate-900/90 p-6 flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1.5">
             <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-widest text-emerald-400">

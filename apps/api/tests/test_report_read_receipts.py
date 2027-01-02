@@ -104,9 +104,20 @@ def test_opening_shared_audit_marks_inbox_and_approval_as_read():
         assert before_appr["report_opened"] is False
         assert before_appr["viewed_no_reply"] is False
 
-        # Prospect opens the shared audit link
-        pub = client.get(f"/api/v1/public/audits/{token}")
-        assert pub.status_code == 200, pub.text
+        # Internal logged-in viewer OR ?preview=1 must NOT count as a prospect view or mark read
+        own_view = client.get(f"/api/v1/public/audits/{token}", headers=headers)
+        assert own_view.status_code == 200 and own_view.json()["data"]["is_internal_preview"] is True
+        preview_view = client.get(f"/api/v1/public/audits/{token}?preview=1")
+        assert preview_view.status_code == 200 and preview_view.json()["data"]["is_internal_preview"] is True
+        still_unread = client.get(f"/api/v1/approvals/{appr_id}", headers=headers).json()["data"]
+        assert still_unread["report_opened"] is False
+        assert still_unread["report_view_count"] == 0
+
+        # Prospect opens the shared audit link (fresh client with NO admin cookie or Bearer token)
+        with TestClient(app) as ext_client:
+            pub = ext_client.get(f"/api/v1/public/audits/{token}")
+            assert pub.status_code == 200, pub.text
+            assert pub.json()["data"]["is_internal_preview"] is False
 
         # After open: Approval & Inbox mark read / viewed_no_reply=True
         after_appr = client.get(f"/api/v1/approvals/{appr_id}", headers=headers).json()["data"]

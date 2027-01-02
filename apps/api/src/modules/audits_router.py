@@ -6,7 +6,7 @@ import hmac
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -16,9 +16,10 @@ from ai.services.scoring import calculate_opportunity_score
 from config import get_settings
 from core.exceptions import AppError, NotFoundError, UnauthorizedError
 from core.responses import success_response
-from database.models import Activity, AnalyticsEvent, AuditFinding, AuditLog, Campaign, CampaignLead, Conversation, EmailEvent, Lead, LeadSource, Message, ProviderUsage, SuppressionEntry, User, WebsiteAudit
+from database.models import Activity, AnalyticsEvent, AuditFinding, AuditLog, Campaign, CampaignLead, Conversation, EmailEvent, Lead, LeadSource, Message, ProviderUsage, SuppressionEntry, User, UserSession, WebsiteAudit
 from database.session import get_db
-from dependencies import get_current_user, require_roles
+from dependencies import extract_auth_token, get_current_user, require_roles
+from security.auth import decode_access_token
 from integrations.crawling.auditor import run_website_audit
 from integrations.crawling.campaign_checks import build_campaign_context_dict
 from integrations.crawling.report import render_audit_html_report
@@ -247,67 +248,105 @@ def revoke_all_audit_share_links(
     return success_response({"audit_id": str(audit.id), "revoked_count": revoked})
 
 
+def _is_authenticated_internal_viewer(request: Request, db: Session) -> bool:
+    """Return True if the request carries a valid active workspace session (cookie or Bearer token)."""
+    auth_header = request.headers.get("authorization") or ""
+    bearer_token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else None
+    settings = get_settings()
+    token = bearer_token or (request.cookies.get(settings.auth_cookie_name) or "").strip() or None
+    if not token:
+        return False
+    try:
+        payload = decode_access_token(token)
+        user_id = UUID(str(payload["sub"]))
+        jti = str(payload.get("jti") or "").strip()
+    except Exception:
+        return False
+    if not jti:
+        return False
+    session_row = db.scalar(select(UserSession).where(UserSession.jti == jti))
+    if session_row is None or session_row.revoked or session_row.user_id != user_id:
+        return False
+    if session_row.expires_at is not None:
+        exp = session_row.expires_at
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        if exp <= datetime.now(timezone.utc):
+            return False
+    user = db.get(User, user_id)
+    return bool(user and user.is_active)
+
+
 @router.get("/public/audits/{token}")
-def get_public_shared_audit(token: str, response: Response, db: Session = Depends(get_db)):
+def get_public_shared_audit(
+    token: str,
+    request: Request,
+    response: Response,
+    preview: bool = False,
+    db: Session = Depends(get_db),
+):
     """Read-only public audit report resolved via short hashed opaque token; never leaks IDs, PII, or expiry oracles."""
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["Pragma"] = "no-cache"
     response.headers["X-Robots-Tag"] = "noindex, nofollow"
     response.headers["Referrer-Policy"] = "no-referrer"
 
-    audit_id = resolve_audit_share_token(db, token, record_view=True)
+    is_internal = bool(preview) or _is_authenticated_internal_viewer(request, db)
+    audit_id = resolve_audit_share_token(db, token, record_view=not is_internal)
     audit = db.get(WebsiteAudit, audit_id)
     if not audit:
         raise NotFoundError("AuditReport", "unavailable")
     lead = db.get(Lead, audit.lead_id)
 
-    # Record view event and throttle Activity timeline entry to avoid reload spam (1 per 15 min)
-    now = datetime.now(timezone.utc)
-    recent_act = db.scalars(
-        select(Activity)
-        .where(
-            Activity.lead_id == audit.lead_id,
-            Activity.activity_type == "audit_viewed",
-            Activity.created_at >= now - timedelta(minutes=15),
-        )
-        .limit(1)
-    ).first()
-    if not recent_act:
-        db.add(AnalyticsEvent(
-            type="audit_report_viewed",
-            path=f"/r/{audit.id}",
-            metadata_json={"audit_id": str(audit.id), "lead_id": str(audit.lead_id)},
-        ))
-        db.add(Activity(
-            lead_id=audit.lead_id,
-            activity_type="audit_viewed",
-            summary=f"Shared audit report for {audit.target_url} was opened (buyer intent signal).",
-            actor_name="Shared Report",
-        ))
-        # Record a read-receipt event on outbound messages for this lead so Inbox & Approvals mark them as opened/read
-        outbound_msgs = db.scalars(
-            select(Message)
-            .join(Conversation, Conversation.id == Message.conversation_id)
+    # Record view event only for external viewers (never count logged-in owner/admin previews)
+    if not is_internal:
+        now = datetime.now(timezone.utc)
+        recent_act = db.scalars(
+            select(Activity)
             .where(
-                Conversation.lead_id == audit.lead_id,
-                Message.direction == "outbound",
-                Message.status.in_(["sent", "delivered", "read"]),
+                Activity.lead_id == audit.lead_id,
+                Activity.activity_type == "audit_viewed",
+                Activity.created_at >= now - timedelta(minutes=15),
             )
-        ).all()
-        for om in outbound_msgs:
-            db.add(EmailEvent(
-                message_id=om.id,
-                event_type="report_opened",
-                provider="share_link",
-                payload={"audit_id": str(audit.id), "viewed_at": now.isoformat()},
+            .limit(1)
+        ).first()
+        if not recent_act:
+            db.add(AnalyticsEvent(
+                type="audit_report_viewed",
+                path=f"/r/{audit.id}",
+                metadata_json={"audit_id": str(audit.id), "lead_id": str(audit.lead_id)},
             ))
-    db.commit()
+            db.add(Activity(
+                lead_id=audit.lead_id,
+                activity_type="audit_viewed",
+                summary=f"Shared audit report for {audit.target_url} was opened (buyer intent signal).",
+                actor_name="Shared Report",
+            ))
+            # Record a read-receipt event on outbound messages for this lead so Inbox & Approvals mark them as opened/read
+            outbound_msgs = db.scalars(
+                select(Message)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .where(
+                    Conversation.lead_id == audit.lead_id,
+                    Message.direction == "outbound",
+                    Message.status.in_(["sent", "delivered", "read"]),
+                )
+            ).all()
+            for om in outbound_msgs:
+                db.add(EmailEvent(
+                    message_id=om.id,
+                    event_type="report_opened",
+                    provider="share_link",
+                    payload={"audit_id": str(audit.id), "viewed_at": now.isoformat()},
+                ))
+        db.commit()
 
     meta = audit.page_metadata or {}
     raw_psi = meta.get("pagespeed") or {}
     safe_psi = {k: raw_psi[k] for k in _PUBLIC_PSI_ALLOWLIST if k in raw_psi}
     return success_response({
         "business_name": lead.business_name if lead else "Business",
+        "is_internal_preview": is_internal,
         "city": lead.city if lead else "",
         "target_url": audit.target_url,
         "status": audit.status,
