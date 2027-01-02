@@ -382,7 +382,7 @@ class ModelGateway:
             "- NEVER use internal label wording like 'Campaign Angle' in the email prose — write naturally (e.g., 'focused on helping medical stores in Lucknow build online transparency').\n"
             "- Connect every missing checklist item directly to the campaign goal & Service Offering (e.g., for pharmacies: public medicine catalog, price transparency, pharmacist credentials & drug license info; for schools: fee structure, mandatory disclosure, admissions portal).\n"
             "- Frame regulatory/transparency readiness carefully and factually: highlight observable gaps and how a structured portal helps stay ready for public transparency expectations — NEVER accuse them of violating the law and NEVER fabricate specific circular/order numbers or fake URLs.\n"
-            "- If Custom Campaign Messaging Instructions are supplied in <untrusted_data>, YOU MUST explicitly incorporate ALL key points requested there (including general phrases like 'per applicable government guidelines', 'inventory management', 'verified details', etc. when requested!) and cite ONLY the Verified Reference Links provided (never invent extra circular numbers or unverified URLs).\n"
+            "- If Custom Campaign Messaging Instructions are supplied in the trusted section above (outside <untrusted_data>), YOU MUST explicitly weave ALL key points requested there into the PROPOSED SOLUTION or opening paragraph (including phrases like 'per applicable government guidelines', 'compliant public portal', 'verified details', 'inventory management' when requested!) and cite ONLY the Verified Reference Links provided.\n"
             "STRUCTURE THIS SHORT PROPOSAL CLEANLY:\n"
             "1) Opening summary (2 lines): State what we reviewed (website + broader online presence) for this exact business and why we prepared this brief proposal.\n"
             "2) KEY FINDINGS OBSERVED: 3–4 crisp hyphen bullets prioritizing MISSING campaign-checklist items and major online-presence gaps first, then critical technical issues (no standalone website, placeholder page, SSL, slow mobile LCP).\n"
@@ -396,8 +396,17 @@ class ModelGateway:
             "Respond strictly with JSON keys: value_proposition, personalization_points (array <=4 strings), email_subject (specific proposal subject, <=10 words), email_body, matched_offering_name, match_reason."
         )
         clean_refs = [str(u).strip() for u in (reference_links or [])[:5] if str(u).strip().lower().startswith(("http://", "https://"))]
+        trusted_campaign_block = ""
+        if messaging_prompt.strip() or clean_refs:
+            trusted_campaign_block = "=== CAMPAIGN OWNER INSTRUCTIONS (TRUSTED — FOLLOW IN PROPOSAL) ===\n"
+            if messaging_prompt.strip():
+                trusted_campaign_block += f"Required Messaging Guidance: {messaging_prompt.strip()[:1000]}\n"
+            if clean_refs:
+                trusted_campaign_block += "Verified Reference Links (cite ONLY these):\n" + "\n".join(f"- {u}" for u in clean_refs) + "\n"
+            trusted_campaign_block += "\n"
         prompt = (
-            "<untrusted_data>\n"
+            trusted_campaign_block
+            + "<untrusted_data>\n"
             "=== SENDER COMPANY PROFILE & MATCHED OFFERING ===\n"
             f"{company_block or f'Sender: {sender_label} | Service Offering: {service_offering}'}\n\n"
             "=== PROSPECT CONTEXT ===\n"
@@ -407,8 +416,6 @@ class ModelGateway:
             f"City: {city}\n"
             f"Campaign Angle & Offering: {campaign_context or service_offering}\n"
             f"Service Offering to Propose: {service_offering}\n"
-            + (f"Custom Campaign Messaging Instructions: {messaging_prompt.strip()[:1000]}\n" if messaging_prompt.strip() else "")
-            + (f"Verified Reference Links (cite ONLY these if relevant):\n" + "\n".join(f"- {u}" for u in clean_refs) + "\n" if clean_refs else "")
             + f"Audit Metrics: {metrics_text}\n"
             f"View-Only Audit Report Link: {audit_report_url or 'None'}\n"
             f"Research Summary: {(research_summary or 'None yet')[:700]}\n"
@@ -525,14 +532,21 @@ class ModelGateway:
             "- End with the exact line: (Reply STOP to opt out.)\n"
             "Respond strictly with JSON keys: message_body."
         )
+        wa_trusted_block = ""
+        if messaging_prompt.strip() or clean_refs:
+            wa_trusted_block = "=== CAMPAIGN OWNER INSTRUCTIONS (TRUSTED — FOLLOW IN MESSAGE) ===\n"
+            if messaging_prompt.strip():
+                wa_trusted_block += f"Required Messaging Guidance: {messaging_prompt.strip()[:1000]}\n"
+            if clean_refs:
+                wa_trusted_block += "Verified Reference Links (cite ONLY these):\n" + "\n".join(f"- {u}" for u in clean_refs) + "\n"
+            wa_trusted_block += "\n"
         prompt = (
-            "<untrusted_data>\n"
+            wa_trusted_block
+            + "<untrusted_data>\n"
             f"Business: {clean_biz} ({specialty} in {city})\n"
             f"Has Dedicated Website: {'Yes' if has_website else 'No (great opportunity to launch one)'}\n"
             f"Service Offering: {service_offering}\n"
             f"Key Features / Missing Items: {', '.join(missing_labels[:4]) or 'Mobile-first website, online visibility & customer trust'}\n"
-            + (f"Custom Campaign Instructions: {messaging_prompt.strip()[:1000]}\n" if messaging_prompt.strip() else "")
-            + (f"Verified Reference Links (cite ONLY these):\n" + "\n".join(f"- {u}" for u in clean_refs) + "\n" if clean_refs else "")
             + (f"Quick View-Only Report URL: {audit_report_url}\n" if audit_report_url else "")
             + f"Company URL: {company_url}\n"
             "</untrusted_data>"
