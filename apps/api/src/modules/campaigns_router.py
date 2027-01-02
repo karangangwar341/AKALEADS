@@ -11,7 +11,7 @@ from config import get_settings
 from core.enums import CampaignStatus
 from core.exceptions import NotFoundError
 from core.responses import success_response
-from database.models import Approval, AuditLog, Campaign, CampaignLead, Conversation, Lead, User
+from database.models import Approval, AuditLog, Campaign, CampaignLead, Conversation, Lead, ProviderAccount, User
 from database.session import SessionLocal, get_db
 from dependencies import get_current_user, require_roles
 from fastapi import BackgroundTasks
@@ -27,7 +27,7 @@ class CampaignCreate(BaseModel):
     specialties: list[str] = Field(default_factory=lambda: ["general"])
     service_offering: str = "Website & Custom Software Development"
     qualification_criteria: dict = Field(default_factory=lambda: {"min_opportunity_score": 60})
-    daily_limit: int = Field(default=15, ge=1, le=200)
+    daily_limit: int | None = Field(default=None, ge=1, le=500)
     budget_inr: float = Field(default=0.0, ge=0)
 
 
@@ -37,7 +37,8 @@ class CampaignUpdate(BaseModel):
     target_industry: str | None = None
     target_cities: list[str] | None = None
     specialties: list[str] | None = None
-    daily_limit: int | None = Field(default=None, ge=1, le=200)
+    qualification_criteria: dict | None = None
+    daily_limit: int | None = Field(default=None, ge=1, le=500)
     budget_inr: float | None = Field(default=None, ge=0)
     service_offering: str | None = None
 
@@ -79,6 +80,10 @@ def list_campaigns(db: Session = Depends(get_db), _: User = Depends(get_current_
 @router.post("/campaigns", status_code=201)
 def create_campaign(payload: CampaignCreate, db: Session = Depends(get_db), user: User = Depends(require_roles("admin"))):
     # Spec rule: Always save new campaign as draft first (never auto-launch)
+    default_limit = 15
+    if payload.daily_limit is None:
+        ws_row = db.scalar(select(ProviderAccount).where(ProviderAccount.provider_name == "workspace_config"))
+        default_limit = int(((ws_row.config_summary or {}) if ws_row else {}).get("default_daily_limit", 15))
     camp = Campaign(
         name=payload.name.strip(),
         description=payload.description.strip(),
@@ -87,7 +92,7 @@ def create_campaign(payload: CampaignCreate, db: Session = Depends(get_db), user
         specialties=payload.specialties,
         service_offering=payload.service_offering,
         qualification_criteria=payload.qualification_criteria,
-        daily_limit=payload.daily_limit,
+        daily_limit=payload.daily_limit if payload.daily_limit is not None else default_limit,
         budget_inr=payload.budget_inr,
         require_approval=True,
         status=CampaignStatus.DRAFT.value,
@@ -129,6 +134,10 @@ def update_campaign(
         camp.specialties = [s.strip().lower().replace(" ", "_") for s in payload.specialties if s.strip()]
     if payload.daily_limit is not None:
         camp.daily_limit = payload.daily_limit
+    if payload.qualification_criteria is not None:
+        merged = dict(camp.qualification_criteria or {})
+        merged.update(payload.qualification_criteria)
+        camp.qualification_criteria = merged
     if payload.budget_inr is not None:
         camp.budget_inr = payload.budget_inr
     if payload.service_offering is not None:

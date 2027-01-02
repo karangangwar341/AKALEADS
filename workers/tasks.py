@@ -323,20 +323,29 @@ def discover_for_campaign(db, campaign_id: UUID, *, max_discovery: int = 6) -> d
     }
 
 
-def run_autonomous_growth_cycle(db, *, max_discovery_per_campaign: int = 10) -> dict:
+def run_autonomous_growth_cycle(db, *, max_discovery_per_campaign: int | None = None) -> dict:
     """
     Self-running Explee-style growth cycle orchestrated by LangGraph:
+    Reads global defaults (discovery_per_cycle, max_total_leads_per_campaign) from
+    ProviderAccount('workspace_config') set in Settings -> Integrations & Settings.
     For each active campaign:
       1) Count unprocessed eligible leads (NOT already queued/approved/sent/rejected)
          and today's remaining daily_limit quota.
       2) When remaining_quota > 0 and unprocessed pool < remaining_quota (and under
-         qualification_criteria.max_total_leads, default 200), run multi-provider LangGraph
-         Discovery rotating across target_cities & specialties.
+         campaign max_total_leads or global cap), run multi-provider LangGraph Discovery
+         rotating across target_cities & specialties.
       3) Run checkpointed LangGraph prospect_intelligence_pipeline up to campaign.daily_limit,
          pausing at interrupt() in the Approval Center (never auto-sends).
     """
     from sqlalchemy import func, select
-    from database.models import AgentRun, Approval, Campaign, CampaignLead, Lead
+    from database.models import AgentRun, Approval, Campaign, CampaignLead, Lead, ProviderAccount
+
+    ws_row = db.scalar(select(ProviderAccount).where(ProviderAccount.provider_name == "workspace_config"))
+    ws_cfg = (ws_row.config_summary or {}) if ws_row else {}
+    effective_discovery_cap = max(
+        1, min(50, int(max_discovery_per_campaign if max_discovery_per_campaign is not None else ws_cfg.get("discovery_per_cycle", 10)))
+    )
+    global_max_total = max(10, min(5000, int(ws_cfg.get("max_total_leads_per_campaign", 200))))
 
     active_campaigns = db.scalars(select(Campaign).where(Campaign.status == "active")).all()
     cycle_summaries: list[dict] = []
@@ -347,7 +356,7 @@ def run_autonomous_growth_cycle(db, *, max_discovery_per_campaign: int = 10) -> 
         total_assigned = int(
             db.scalar(select(func.count(CampaignLead.id)).where(CampaignLead.campaign_id == camp.id)) or 0
         )
-        max_total_leads = int((camp.qualification_criteria or {}).get("max_total_leads") or 200)
+        max_total_leads = int((camp.qualification_criteria or {}).get("max_total_leads") or global_max_total)
         runs_today = int(
             db.scalar(
                 select(func.count(AgentRun.id)).where(
@@ -388,7 +397,7 @@ def run_autonomous_growth_cycle(db, *, max_discovery_per_campaign: int = 10) -> 
         discovery_ran = False
         if remaining_quota > 0 and unprocessed_count < remaining_quota and total_assigned < max_total_leads:
             discovery_ran = True
-            disc_summary = discover_for_campaign(db, camp.id, max_discovery=max_discovery_per_campaign)
+            disc_summary = discover_for_campaign(db, camp.id, max_discovery=effective_discovery_cap)
             discovered_added = disc_summary["discovered_added"]
 
         batch_res = run_campaign_batch(db, camp.id)

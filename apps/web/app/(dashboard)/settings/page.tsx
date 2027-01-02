@@ -19,6 +19,9 @@ export default function SettingsPage() {
     sender_name: "AKA Innovations",
     email_signature: "Best regards,\nAKA Innovations",
     default_daily_limit: 15,
+    discovery_per_cycle: 10,
+    max_total_leads_per_campaign: 200,
+    apply_to_existing_campaigns: false,
   });
   const [wsMsg, setWsMsg] = useState("");
   const [invite, setInvite] = useState({ full_name: "", email: "", role: "sales", password: "" });
@@ -58,7 +61,17 @@ export default function SettingsPage() {
       .then(([p, s, w, u]) => {
         setProviders(p);
         setSuppressions(s);
-        if (w) setWs(w);
+        if (w) {
+          setWs({
+            booking_url: w.booking_url || "",
+            sender_name: w.sender_name || "AKA Innovations",
+            email_signature: w.email_signature || "Best regards,\nAKA Innovations",
+            default_daily_limit: Number(w.default_daily_limit ?? 15),
+            discovery_per_cycle: Number(w.discovery_per_cycle ?? 10),
+            max_total_leads_per_campaign: Number(w.max_total_leads_per_campaign ?? 200),
+            apply_to_existing_campaigns: false,
+          });
+        }
         setTeam(u || []);
       })
       .catch(() => {});
@@ -69,8 +82,13 @@ export default function SettingsPage() {
     e.preventDefault();
     setWsMsg("");
     try {
-      await apiFetch("/settings/workspace", { method: "PUT", body: JSON.stringify(ws) });
-      setWsMsg("Workspace preferences saved.");
+      const res = await apiFetch<any>("/settings/workspace", { method: "PUT", body: JSON.stringify(ws) });
+      setWs((cur) => ({ ...cur, apply_to_existing_campaigns: false }));
+      setWsMsg(
+        res?.campaigns_updated
+          ? `Saved! Applied daily limit (${res.default_daily_limit}) to ${res.campaigns_updated} existing campaign(s).`
+          : "Workspace preferences and daily limits saved."
+      );
     } catch (err: any) {
       setWsMsg(err.message);
     }
@@ -186,33 +204,85 @@ export default function SettingsPage() {
         ))}
       </div>
 
-      {/* Workspace & Booking Link */}
-      <form onSubmit={saveWorkspace} className="card p-4 space-y-3">
+      {/* Workspace, Daily Limits & Discovery Caps */}
+      <form onSubmit={saveWorkspace} className="card p-4 space-y-4">
         <div>
-          <h2 className="text-sm font-semibold text-slate-900">Workspace, Sender & Booking Link</h2>
-          <p className="text-xs text-slate-500">Configure your Cal.com / Google Calendar booking URL, sender identity, and default daily limit.</p>
+          <h2 className="text-sm font-semibold text-slate-900">Daily Limits, Discovery Caps & Sender Preferences</h2>
+          <p className="text-xs text-slate-500">
+            Control how many prospects the autonomous 4-hour cycle discovers and processes per campaign, plus your booking link and sender identity.
+          </p>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+
+        <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label htmlFor="ws-daily-limit" className="label">Default Daily Limit (per campaign)</label>
+              <input
+                id="ws-daily-limit"
+                className="input text-xs tabular-nums"
+                type="number"
+                min={1}
+                max={500}
+                value={ws.default_daily_limit}
+                onChange={(e) => setWs({ ...ws, default_daily_limit: Number(e.target.value) })}
+              />
+              <p className="text-[11px] text-slate-500 mt-1">Max leads audited &amp; drafted per campaign per day.</p>
+            </div>
+            <div>
+              <label htmlFor="ws-discovery-cap" className="label">New Prospects / Cycle</label>
+              <input
+                id="ws-discovery-cap"
+                className="input text-xs tabular-nums"
+                type="number"
+                min={1}
+                max={50}
+                value={ws.discovery_per_cycle}
+                onChange={(e) => setWs({ ...ws, discovery_per_cycle: Number(e.target.value) })}
+              />
+              <p className="text-[11px] text-slate-500 mt-1">Fresh prospects discovered when queue runs low.</p>
+            </div>
+            <div>
+              <label htmlFor="ws-total-cap" className="label">Max Total Leads / Campaign</label>
+              <input
+                id="ws-total-cap"
+                className="input text-xs tabular-nums"
+                type="number"
+                min={10}
+                max={5000}
+                value={ws.max_total_leads_per_campaign}
+                onChange={(e) => setWs({ ...ws, max_total_leads_per_campaign: Number(e.target.value) })}
+              />
+              <p className="text-[11px] text-slate-500 mt-1">Safety ceiling to prevent runaway API spend.</p>
+            </div>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              className="h-4 w-4 rounded border-slate-300"
+              checked={ws.apply_to_existing_campaigns}
+              onChange={(e) => setWs({ ...ws, apply_to_existing_campaigns: e.target.checked })}
+            />
+            Apply this daily limit ({ws.default_daily_limit}/day) to all existing active, draft, and paused campaigns now
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div>
-            <label className="label">Booking Link (Cal.com / Google Calendar)</label>
-            <input className="input text-xs" placeholder="https://cal.com/aka-innovations/intro" value={ws.booking_url} onChange={(e) => setWs({ ...ws, booking_url: e.target.value })} />
+            <label htmlFor="ws-booking-url" className="label">Booking Link (Cal.com / Google Calendar)</label>
+            <input id="ws-booking-url" className="input text-xs" placeholder="https://cal.com/aka-innovations/intro" value={ws.booking_url} onChange={(e) => setWs({ ...ws, booking_url: e.target.value })} />
           </div>
           <div>
-            <label className="label">Default Sender Name</label>
-            <input className="input text-xs" value={ws.sender_name} onChange={(e) => setWs({ ...ws, sender_name: e.target.value })} />
+            <label htmlFor="ws-sender-name" className="label">Default Sender Name</label>
+            <input id="ws-sender-name" className="input text-xs" value={ws.sender_name} onChange={(e) => setWs({ ...ws, sender_name: e.target.value })} />
           </div>
-          <div>
-            <label className="label">Default Daily Limit</label>
-            <input className="input text-xs" type="number" min={1} max={200} value={ws.default_daily_limit} onChange={(e) => setWs({ ...ws, default_daily_limit: Number(e.target.value) })} />
-          </div>
-          <div className="md:col-span-3">
-            <label className="label">Default Email Signature</label>
-            <textarea className="input text-xs min-h-[64px]" value={ws.email_signature} onChange={(e) => setWs({ ...ws, email_signature: e.target.value })} />
+          <div className="md:col-span-2">
+            <label htmlFor="ws-signature" className="label">Default Email Signature</label>
+            <textarea id="ws-signature" className="input text-xs min-h-[64px]" value={ws.email_signature} onChange={(e) => setWs({ ...ws, email_signature: e.target.value })} />
           </div>
         </div>
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs text-emerald-600">{wsMsg}</span>
-          <button type="submit" className="btn-primary text-xs py-1.5 px-4">Save Preferences</button>
+          <button type="submit" className="btn-primary text-xs py-1.5 px-4">Save Limits &amp; Preferences</button>
         </div>
       </form>
 

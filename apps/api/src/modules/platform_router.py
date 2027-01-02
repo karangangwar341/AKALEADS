@@ -46,7 +46,10 @@ class WorkspaceSettingsPayload(BaseModel):
     booking_url: str = ""
     sender_name: str = "AKA Innovations"
     email_signature: str = "Best regards,\nAKA Innovations"
-    default_daily_limit: int = Field(default=15, ge=1, le=200)
+    default_daily_limit: int = Field(default=15, ge=1, le=500)
+    discovery_per_cycle: int = Field(default=10, ge=1, le=50)
+    max_total_leads_per_campaign: int = Field(default=200, ge=10, le=5000)
+    apply_to_existing_campaigns: bool = False
 
 
 @router.get("/settings/workspace")
@@ -58,6 +61,8 @@ def get_workspace_settings(db: Session = Depends(get_db), _: User = Depends(get_
         "sender_name": cfg.get("sender_name", "AKA Innovations"),
         "email_signature": cfg.get("email_signature", "Best regards,\nAKA Innovations"),
         "default_daily_limit": int(cfg.get("default_daily_limit", 15)),
+        "discovery_per_cycle": int(cfg.get("discovery_per_cycle", 10)),
+        "max_total_leads_per_campaign": int(cfg.get("max_total_leads_per_campaign", 200)),
     })
 
 
@@ -77,6 +82,8 @@ def update_workspace_settings(
         "sender_name": payload.sender_name.strip()[:120] or "AKA Innovations",
         "email_signature": payload.email_signature.strip()[:800],
         "default_daily_limit": payload.default_daily_limit,
+        "discovery_per_cycle": payload.discovery_per_cycle,
+        "max_total_leads_per_campaign": payload.max_total_leads_per_campaign,
     }
     if not row:
         row = ProviderAccount(
@@ -89,9 +96,26 @@ def update_workspace_settings(
         db.add(row)
     else:
         row.config_summary = cfg
-    db.add(AuditLog(actor_email=user.email, action="workspace.settings_updated", resource_type="workspace", details={"booking_url": bool(cfg["booking_url"])}))
+    campaigns_updated = 0
+    if payload.apply_to_existing_campaigns:
+        existing_camps = db.scalars(select(Campaign).where(Campaign.status.in_(["active", "draft", "paused"]))).all()
+        for c in existing_camps:
+            c.daily_limit = payload.default_daily_limit
+            campaigns_updated += 1
+    db.add(AuditLog(
+        actor_email=user.email,
+        action="workspace.settings_updated",
+        resource_type="workspace",
+        details={
+            "booking_url": bool(cfg["booking_url"]),
+            "default_daily_limit": cfg["default_daily_limit"],
+            "discovery_per_cycle": cfg["discovery_per_cycle"],
+            "max_total_leads_per_campaign": cfg["max_total_leads_per_campaign"],
+            "campaigns_updated": campaigns_updated,
+        },
+    ))
     db.commit()
-    return success_response(cfg)
+    return success_response({**cfg, "campaigns_updated": campaigns_updated})
 
 
 class CompanyProfileScanPayload(BaseModel):

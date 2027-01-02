@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Compass, Pause, Pencil, Play, Plus } from "lucide-react";
 import { CATEGORY_SUGGESTIONS, INDUSTRY_SUGGESTIONS, apiFetch, formatINR, formatLabel } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
+import { CustomSelect } from "@/components/ui/custom-select";
 
 const EMPTY_FORM = {
   name: "",
@@ -16,6 +17,7 @@ const EMPTY_FORM = {
   service_offering: "Website & Custom Software Development",
   daily_limit: 15,
   budget_inr: 0,
+  website_filter: "any",
 };
 
 export default function CampaignsPage() {
@@ -23,6 +25,10 @@ export default function CampaignsPage() {
   const { data: campaigns = [], isLoading: loading } = useQuery({
     queryKey: ["campaigns"],
     queryFn: () => apiFetch<any[]>("/campaigns"),
+  });
+  const { data: wsSettings } = useQuery({
+    queryKey: ["workspace-settings"],
+    queryFn: () => apiFetch<any>("/settings/workspace"),
   });
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -41,7 +47,10 @@ export default function CampaignsPage() {
 
   const openNew = () => {
     setEditingId(null);
-    setForm(EMPTY_FORM);
+    setForm({
+      ...EMPTY_FORM,
+      daily_limit: Number(wsSettings?.default_daily_limit || 15),
+    });
     setShowForm(true);
     setNotice("");
   };
@@ -55,8 +64,9 @@ export default function CampaignsPage() {
       target_cities: (c.target_cities || []).join(", "),
       specialties: (c.specialties || []).join(", "),
       service_offering: c.service_offering || "",
-      daily_limit: Number(c.daily_limit || 15),
+      daily_limit: Number(c.daily_limit || wsSettings?.default_daily_limit || 15),
       budget_inr: Number(c.budget_inr || 0),
+      website_filter: c.qualification_criteria?.website_filter || "any",
     });
     setShowForm(true);
     setNotice("");
@@ -72,11 +82,13 @@ export default function CampaignsPage() {
     e.preventDefault();
     setSaving(true);
     setNotice("");
+    const { website_filter, ...restForm } = form;
     const payload = {
-      ...form,
+      ...restForm,
       target_industry: form.target_industry.trim().toLowerCase().replace(/\s+/g, "_") || "general",
       target_cities: form.target_cities.split(",").map((s) => s.trim()).filter(Boolean),
       specialties: form.specialties.split(",").map((s) => s.trim().toLowerCase().replace(/\s+/g, "_")).filter(Boolean),
+      qualification_criteria: { website_filter },
     };
     try {
       if (editingId) {
@@ -219,14 +231,26 @@ export default function CampaignsPage() {
               ))}
             </datalist>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="label">Daily limit</label>
-              <input className="input" type="number" min={1} max={200} value={form.daily_limit} onChange={(e) => setForm({ ...form, daily_limit: Number(e.target.value) })} />
+              <input className="input tabular-nums" type="number" min={1} max={500} value={form.daily_limit} onChange={(e) => setForm({ ...form, daily_limit: Number(e.target.value) })} />
             </div>
             <div>
               <label className="label">Budget cap INR (0 = no cap)</label>
-              <input className="input" type="number" min={0} value={form.budget_inr} onChange={(e) => setForm({ ...form, budget_inr: Number(e.target.value) })} />
+              <input className="input tabular-nums" type="number" min={0} value={form.budget_inr} onChange={(e) => setForm({ ...form, budget_inr: Number(e.target.value) })} />
+            </div>
+            <div>
+              <label className="label">Website targeting</label>
+              <CustomSelect
+                value={form.website_filter}
+                onChange={(val) => setForm({ ...form, website_filter: val })}
+                options={[
+                  { value: "any", label: "Any business" },
+                  { value: "prefer_no_website", label: "Prefer no website first" },
+                  { value: "no_website_only", label: "No website only" },
+                ]}
+              />
             </div>
           </div>
           <div className="md:col-span-2 flex justify-end gap-2">
