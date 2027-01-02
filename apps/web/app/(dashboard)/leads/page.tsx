@@ -1,13 +1,17 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, GitMerge, Plus, Upload } from "lucide-react";
-import { API_BASE, CATEGORY_SUGGESTIONS, apiFetch, formatLabel, getToken } from "@/lib/api";
+import { API_BASE, CATEGORY_SUGGESTIONS, apiFetch, apiFetchWithMeta, formatLabel, getToken } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 import { CustomSelect } from "@/components/ui/custom-select";
+import { TimeRangeFilter } from "@/components/ui/time-range-filter";
+import { InfiniteScrollSentinel } from "@/components/ui/infinite-scroll-sentinel";
+
+const LEADS_PAGE_SIZE = 25;
 
 function LeadsContent() {
   const router = useRouter();
@@ -17,6 +21,7 @@ function LeadsContent() {
   const [city, setCity] = useState("");
   const [status, setStatus] = useState("");
   const [direction, setDirection] = useState("");
+  const [days, setDays] = useState("");
   const [campaignId, setCampaignId] = useState(searchParams.get("campaign_id") || "");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [assignTarget, setAssignTarget] = useState("");
@@ -78,13 +83,50 @@ function LeadsContent() {
     if (status) q.set("status", status);
     if (direction) q.set("direction", direction);
     if (campaignId) q.set("campaign_id", campaignId);
+    if (days) q.set("days", days);
     return q.toString();
   })();
 
-  const { data: leads = [] } = useQuery({
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [queryStr]);
+
+  const {
+    data: leadsPages,
+    isLoading: leadsLoading,
+    isFetchingNextPage,
+    hasNextPage,
+    fetchNextPage,
+  } = useInfiniteQuery({
     queryKey: ["leads", queryStr],
-    queryFn: () => apiFetch<any[]>(`/leads?${queryStr}`),
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => {
+      const qs = new URLSearchParams(queryStr);
+      qs.set("limit", String(LEADS_PAGE_SIZE));
+      qs.set("offset", String(pageParam));
+      return apiFetchWithMeta<any[]>(`/leads?${qs.toString()}`);
+    },
+    getNextPageParam: (lastPage, allPages) => {
+      if (!lastPage.meta?.has_more) return undefined;
+      return allPages.reduce((sum, p) => sum + (p.data?.length || 0), 0);
+    },
   });
+
+  const leads = useMemo(() => {
+    const seen = new Set<string>();
+    const merged: any[] = [];
+    for (const page of leadsPages?.pages || []) {
+      for (const item of page.data || []) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          merged.push(item);
+        }
+      }
+    }
+    return merged;
+  }, [leadsPages]);
+
+  const totalLeads = leadsPages?.pages?.[0]?.meta?.total;
 
   const { data: campaigns = [] } = useQuery({
     queryKey: ["campaigns"],
@@ -359,6 +401,7 @@ function LeadsContent() {
             { value: "suppressed", label: "Suppressed" },
           ]}
         />
+        <TimeRangeFilter value={days} onChange={setDays} ariaLabel="Filter prospects by time range" />
       </div>
 
       {selectedIds.length > 0 && (
@@ -442,11 +485,24 @@ function LeadsContent() {
                 <td className="px-4 py-2.5"><StatusBadge value={l.status} /></td>
               </tr>
             ))}
-            {leads.length === 0 && (
+            {leadsLoading && leads.length === 0 && (
+              <tr><td colSpan={8} className="px-4 py-6 text-center text-slate-500">Loading prospects…</td></tr>
+            )}
+            {!leadsLoading && leads.length === 0 && (
               <tr><td colSpan={8} className="px-4 py-6 text-center text-slate-500">No prospects match the current filters.</td></tr>
             )}
           </tbody>
         </table>
+        <InfiniteScrollSentinel
+          loaded={leads.length}
+          total={totalLeads}
+          hasMore={Boolean(hasNextPage)}
+          isLoading={leadsLoading}
+          isFetchingMore={isFetchingNextPage}
+          onLoadMore={() => fetchNextPage()}
+          itemLabel="prospects"
+          className="border-t border-slate-100"
+        />
       </div>
     </div>
   );

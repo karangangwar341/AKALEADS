@@ -106,15 +106,77 @@ def _serialize_audit(audit: WebsiteAudit, include_findings: bool = False, view_c
 
 
 @router.get("/audits")
-def list_audits(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
-    audits = db.scalars(select(WebsiteAudit).order_by(WebsiteAudit.created_at.desc()).limit(100)).all()
+def list_audits(
+    status: str | None = None,
+    days: int | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    from core.pagination import apply_time_and_pagination
+
+    capped_limit = max(1, min(int(limit), 100))
+    capped_offset = max(0, int(offset))
+    stmt = select(WebsiteAudit)
+    if status and status.strip():
+        stmt = stmt.where(WebsiteAudit.status == status.strip().lower())
+    audits, meta = apply_time_and_pagination(
+        db,
+        stmt,
+        WebsiteAudit.created_at,
+        (WebsiteAudit.created_at.desc(),),
+        limit=capped_limit,
+        offset=capped_offset,
+        days=days,
+        since=since,
+        until=until,
+    )
+    lead_ids = {a.lead_id for a in audits}
+    lead_names = (
+        {l.id: l.business_name for l in db.scalars(select(Lead).where(Lead.id.in_(lead_ids))).all()}
+        if lead_ids
+        else {}
+    )
+    audit_ids = [a.id for a in audits]
+    finding_counts = (
+        {
+            aid: int(cnt)
+            for aid, cnt in db.execute(
+                select(AuditFinding.audit_id, func.count(AuditFinding.id))
+                .where(AuditFinding.audit_id.in_(audit_ids))
+                .group_by(AuditFinding.audit_id)
+            ).all()
+        }
+        if audit_ids
+        else {}
+    )
     items = []
     for a in audits:
-        lead = db.get(Lead, a.lead_id)
-        d = _serialize_audit(a)
-        d["business_name"] = lead.business_name if lead else "Unknown"
-        items.append(d)
-    return success_response(items)
+        items.append({
+            "id": str(a.id),
+            "lead_id": str(a.lead_id),
+            "business_name": lead_names.get(a.lead_id, "Unknown"),
+            "target_url": a.target_url,
+            "final_url": a.final_url,
+            "status": a.status,
+            "http_status": a.http_status,
+            "has_ssl": a.has_ssl,
+            "overall_score": a.overall_score,
+            "category_scores": a.category_scores,
+            "page_metadata": a.page_metadata,
+            "pages_crawled": a.pages_crawled,
+            "recommended_service": a.recommended_service,
+            "summary": a.summary,
+            "error_message": a.error_message,
+            "completed_at": a.completed_at.isoformat() if a.completed_at else None,
+            "created_at": a.created_at.isoformat() if a.created_at else None,
+            "finding_count": finding_counts.get(a.id, 0),
+            "view_count": 0,
+        })
+    return success_response(items, meta=meta)
 
 
 @router.get("/audits/{audit_id}")

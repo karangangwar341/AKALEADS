@@ -265,11 +265,16 @@ def list_leads(
     campaign_id: UUID | None = Query(default=None),
     has_website: bool | None = Query(default=None),
     min_score: float | None = Query(default=None),
-    limit: int = Query(default=100, ge=1, le=500),
+    days: int | None = Query(default=None, ge=1, le=3650),
+    since: str | None = Query(default=None),
+    until: str | None = Query(default=None),
+    limit: int = Query(default=25, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
+    from core.pagination import apply_time_and_pagination
+
     stmt = select(Lead)
     if campaign_id:
         linked_ids = select(CampaignLead.lead_id).where(CampaignLead.campaign_id == campaign_id)
@@ -296,13 +301,19 @@ def list_leads(
     if min_score is not None:
         stmt = stmt.where(Lead.opportunity_score >= min_score)
 
-    all_matching = db.scalars(stmt.order_by(Lead.opportunity_score.desc().nulls_last(), Lead.created_at.desc())).all()
-    page = all_matching[offset: offset + limit]
-    camp_map = _load_campaigns_map(db, [l.id for l in page])
-    return success_response(
-        [_serialize_lead(l, campaigns_map=camp_map) for l in page],
-        meta={"total": len(all_matching), "limit": limit, "offset": offset},
+    page, meta = apply_time_and_pagination(
+        db,
+        stmt,
+        Lead.created_at,
+        (Lead.opportunity_score.desc().nulls_last(), Lead.created_at.desc()),
+        limit=limit,
+        offset=offset,
+        days=days,
+        since=since,
+        until=until,
     )
+    camp_map = _load_campaigns_map(db, [l.id for l in page])
+    return success_response([_serialize_lead(l, campaigns_map=camp_map) for l in page], meta=meta)
 
 
 @router.post("/leads", status_code=201)

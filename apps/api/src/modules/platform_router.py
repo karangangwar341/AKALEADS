@@ -385,17 +385,50 @@ def analytics_costs(db: Session = Depends(get_db), _: User = Depends(get_current
 
 
 @router.get("/agents/runs")
-def list_agent_runs(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
-    runs = db.scalars(select(AgentRun).order_by(AgentRun.created_at.desc()).limit(50)).all()
+def list_agent_runs(
+    status: str | None = None,
+    days: int | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    limit: int = 15,
+    offset: int = 0,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    from core.pagination import apply_time_and_pagination
+
+    capped_limit = max(1, min(int(limit), 100))
+    capped_offset = max(0, int(offset))
+    stmt = select(AgentRun)
+    if status and status.strip():
+        stmt = stmt.where(AgentRun.status == status.strip().lower())
+    runs, meta = apply_time_and_pagination(
+        db,
+        stmt,
+        AgentRun.created_at,
+        (AgentRun.created_at.desc(),),
+        limit=capped_limit,
+        offset=capped_offset,
+        days=days,
+        since=since,
+        until=until,
+    )
     lead_ids = {r.lead_id for r in runs if r.lead_id}
     lead_names = (
         {l.id: l.business_name for l in db.scalars(select(Lead).where(Lead.id.in_(lead_ids))).all()}
         if lead_ids
         else {}
     )
+    run_ids = [r.id for r in runs]
+    steps_by_run: dict = {}
+    if run_ids:
+        for s in db.scalars(
+            select(AgentStep).where(AgentStep.run_id.in_(run_ids)).order_by(AgentStep.started_at.asc())
+        ).all():
+            steps_by_run.setdefault(s.run_id, []).append(s)
     items = []
     for r in runs:
-        steps = db.scalars(select(AgentStep).where(AgentStep.run_id == r.id).order_by(AgentStep.started_at.asc())).all()
+        steps = steps_by_run.get(r.id, [])
         items.append({
             "id": str(r.id),
             "workflow_name": r.workflow_name,
@@ -427,7 +460,7 @@ def list_agent_runs(db: Session = Depends(get_db), _: User = Depends(get_current
                 for s in steps
             ],
         })
-    return success_response(items)
+    return success_response(items, meta=meta)
 
 
 @router.get("/agents/prompts")

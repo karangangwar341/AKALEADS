@@ -131,9 +131,35 @@ def _cancel_pending_for_email(db: Session, email: str) -> int:
 
 
 @router.get("/conversations")
-def list_conversations(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
-    convs = db.scalars(select(Conversation).order_by(Conversation.last_message_at.desc().nulls_last())).all()
-    return success_response([_serialize_conversation(c, db, include_messages=False) for c in convs])
+def list_conversations(
+    status: str | None = None,
+    days: int | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    from core.pagination import apply_time_and_pagination
+
+    capped_limit = max(1, min(int(limit), 100))
+    capped_offset = max(0, int(offset))
+    stmt = select(Conversation)
+    if status and status.strip():
+        stmt = stmt.where(Conversation.status == status.strip().lower())
+    convs, meta = apply_time_and_pagination(
+        db,
+        stmt,
+        func.coalesce(Conversation.last_message_at, Conversation.created_at),
+        (Conversation.last_message_at.desc().nulls_last(), Conversation.created_at.desc()),
+        limit=capped_limit,
+        offset=capped_offset,
+        days=days,
+        since=since,
+        until=until,
+    )
+    return success_response([_serialize_conversation(c, db, include_messages=False) for c in convs], meta=meta)
 
 
 @router.get("/conversations/{conversation_id}")

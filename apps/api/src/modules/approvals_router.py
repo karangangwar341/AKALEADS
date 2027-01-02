@@ -120,14 +120,41 @@ def _serialize_approval(a: Approval, db: Session) -> dict:
 @router.get("/approvals")
 def list_approvals(
     status: str | None = Query(default=None),
+    channel: str | None = Query(default=None),
+    campaign_id: UUID | None = Query(default=None),
+    days: int | None = Query(default=None, ge=1, le=3650),
+    since: str | None = Query(default=None),
+    until: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
-    stmt = select(Approval).order_by(Approval.created_at.desc())
+    from core.pagination import apply_time_and_pagination
+
+    stmt = select(Approval)
     if status:
         stmt = stmt.where(Approval.status == status.strip().lower())
-    items = db.scalars(stmt).all()
-    return success_response([_serialize_approval(a, db) for a in items])
+    if campaign_id:
+        stmt = stmt.where(Approval.campaign_id == campaign_id)
+    if channel:
+        ch = channel.strip().lower()
+        if ch == "whatsapp":
+            stmt = stmt.where(Approval.recipient_email.ilike("whatsapp:%"))
+        elif ch == "email":
+            stmt = stmt.where(~Approval.recipient_email.ilike("whatsapp:%"))
+    items, meta = apply_time_and_pagination(
+        db,
+        stmt,
+        Approval.created_at,
+        (Approval.created_at.desc(),),
+        limit=limit,
+        offset=offset,
+        days=days,
+        since=since,
+        until=until,
+    )
+    return success_response([_serialize_approval(a, db) for a in items], meta=meta)
 
 
 @router.get("/approvals/{approval_id}")

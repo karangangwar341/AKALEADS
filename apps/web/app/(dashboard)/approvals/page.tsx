@@ -1,23 +1,74 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ExternalLink, MessageCircle, Send, Sparkles, X } from "lucide-react";
-import { apiFetch, formatLabel } from "@/lib/api";
+import { apiFetch, apiFetchWithMeta, formatLabel } from "@/lib/api";
 import { buildDefaultWhatsAppIntro, buildWhatsAppUrl } from "@/lib/whatsapp";
 import { EMAIL_TEMPLATE_PRESETS, applyTemplate } from "@/lib/templates";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 import { CustomSelect } from "@/components/ui/custom-select";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Banner, ErrorState, type BannerMessage } from "@/components/ui/feedback";
+import { TimeRangeFilter } from "@/components/ui/time-range-filter";
+import { InfiniteScrollSentinel } from "@/components/ui/infinite-scroll-sentinel";
+
+const APPROVALS_PAGE_SIZE = 20;
 
 export default function ApprovalsPage() {
   const queryClient = useQueryClient();
-  const { data: items = [], isLoading: loading, error: loadError, refetch } = useQuery({
-    queryKey: ["approvals"],
-    queryFn: () => apiFetch<any[]>("/approvals"),
+  const [statusFilter, setStatusFilter] = useState("");
+  const [channelFilter, setChannelFilter] = useState("");
+  const [days, setDays] = useState("");
+  const queueScrollRef = useRef<HTMLDivElement>(null);
+
+  const filterKey = (() => {
+    const q = new URLSearchParams();
+    if (statusFilter) q.set("status", statusFilter);
+    if (channelFilter) q.set("channel", channelFilter);
+    if (days) q.set("days", days);
+    return q.toString();
+  })();
+
+  const {
+    data: approvalPages,
+    isLoading: loading,
+    isFetchingNextPage,
+    hasNextPage,
+    fetchNextPage,
+    error: loadError,
+    refetch,
+  } = useInfiniteQuery({
+    queryKey: ["approvals", filterKey],
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => {
+      const qs = new URLSearchParams(filterKey);
+      qs.set("limit", String(APPROVALS_PAGE_SIZE));
+      qs.set("offset", String(pageParam));
+      return apiFetchWithMeta<any[]>(`/approvals?${qs.toString()}`);
+    },
+    getNextPageParam: (lastPage, allPages) => {
+      if (!lastPage.meta?.has_more) return undefined;
+      return allPages.reduce((sum, p) => sum + (p.data?.length || 0), 0);
+    },
   });
+
+  const items = useMemo(() => {
+    const seen = new Set<string>();
+    const merged: any[] = [];
+    for (const page of approvalPages?.pages || []) {
+      for (const item of page.data || []) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          merged.push(item);
+        }
+      }
+    }
+    return merged;
+  }, [approvalPages]);
+
+  const totalItems = approvalPages?.pages?.[0]?.meta?.total;
   const [selected, setSelected] = useState<any | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [templateId, setTemplateId] = useState("");
@@ -63,6 +114,11 @@ export default function ApprovalsPage() {
     setNote("");
     setTemplateId("");
   }, []);
+
+  useEffect(() => {
+    setSelectedIds([]);
+    setSelected(null);
+  }, [filterKey]);
 
   useEffect(() => {
     if (items.length > 0 && !selected) {
@@ -274,9 +330,50 @@ export default function ApprovalsPage() {
         </div>
       )}
 
+      <div className="card p-3 mb-4 flex flex-wrap items-center gap-2">
+        <div className="flex rounded-lg bg-slate-100 p-0.5 text-xs">
+          {[
+            { value: "", label: "All" },
+            { value: "pending", label: "Pending" },
+            { value: "approved", label: "Approved" },
+            { value: "rejected", label: "Rejected" },
+          ].map((tab) => (
+            <button
+              key={tab.label}
+              type="button"
+              onClick={() => setStatusFilter(tab.value)}
+              className={`px-3 py-1.5 rounded-md font-medium transition-colors ${
+                statusFilter === tab.value ? "bg-white text-brand-700 shadow-sm" : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        <div className="flex rounded-lg bg-slate-100 p-0.5 text-xs">
+          {[
+            { value: "", label: "All Channels" },
+            { value: "email", label: "Email" },
+            { value: "whatsapp", label: "WhatsApp" },
+          ].map((tab) => (
+            <button
+              key={tab.label}
+              type="button"
+              onClick={() => setChannelFilter(tab.value)}
+              className={`px-2.5 py-1.5 rounded-md font-medium transition-colors ${
+                channelFilter === tab.value ? "bg-white text-brand-700 shadow-sm" : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        <TimeRangeFilter value={days} onChange={setDays} ariaLabel="Filter approvals by time range" />
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="card divide-y divide-slate-100 h-fit">
-          <div className="px-4 py-3 flex items-center justify-between gap-2 text-xs font-semibold uppercase text-slate-500">
+        <div ref={queueScrollRef} className="card divide-y divide-slate-100 h-fit max-h-[70vh] overflow-y-auto">
+          <div className="sticky top-0 z-10 bg-white px-4 py-3 flex items-center justify-between gap-2 text-xs font-semibold uppercase text-slate-500">
             <label className="inline-flex items-center gap-2 cursor-pointer">
               <input
                 type="checkbox"
@@ -285,9 +382,9 @@ export default function ApprovalsPage() {
                 onChange={toggleAllPending}
                 disabled={pendingItems.length === 0}
               />
-              <span>Queue ({loading ? "…" : items.length})</span>
+              <span>Queue ({loading ? "…" : (totalItems ?? items.length)})</span>
             </label>
-            <span className="text-[11px] font-normal lowercase">{pendingItems.length} pending</span>
+            <span className="text-[11px] font-normal lowercase">{pendingItems.length} pending loaded</span>
           </div>
           {loading && (
             <div className="p-4 space-y-3 animate-pulse">
@@ -341,6 +438,16 @@ export default function ApprovalsPage() {
               </button>
             </div>
           ))}
+          <InfiniteScrollSentinel
+            loaded={items.length}
+            total={totalItems}
+            hasMore={Boolean(hasNextPage)}
+            isLoading={loading}
+            isFetchingMore={isFetchingNextPage}
+            onLoadMore={() => fetchNextPage()}
+            rootRef={queueScrollRef}
+            itemLabel="drafts"
+          />
         </div>
 
         <div className="card p-5 lg:col-span-2">

@@ -1,14 +1,22 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { apiFetch, formatLabel } from "@/lib/api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { apiFetch, apiFetchWithMeta, formatLabel, type PaginationMeta } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 import { Banner, ErrorState, type BannerMessage } from "@/components/ui/feedback";
+import { TimeRangeFilter } from "@/components/ui/time-range-filter";
+import { InfiniteScrollSentinel } from "@/components/ui/infinite-scroll-sentinel";
 
 const SHOW_SIMULATOR = process.env.NODE_ENV !== "production";
+const CONV_PAGE_SIZE = 20;
 
 export default function InboxPage() {
   const [conversations, setConversations] = useState<any[]>([]);
+  const [convMeta, setConvMeta] = useState<PaginationMeta>({});
+  const [loadingList, setLoadingList] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [days, setDays] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
   const [active, setActive] = useState<any | null>(null);
   const [simBody, setSimBody] = useState("");
   const [replyBody, setReplyBody] = useState("");
@@ -16,21 +24,14 @@ export default function InboxPage() {
   const [loadErr, setLoadErr] = useState("");
   const [qual, setQual] = useState<any | null>(null);
   const [qualBusy, setQualBusy] = useState(false);
+  const convScrollRef = useRef<HTMLDivElement>(null);
+  const listReqIdRef = useRef(0);
+  const convLenRef = useRef(0);
+  convLenRef.current = conversations.length;
+  const activeIdRef = useRef<string | null>(null);
+  activeIdRef.current = active?.id || null;
 
-  const loadList = async () => {
-    setLoadErr("");
-    try {
-      const list = await apiFetch<any[]>("/conversations");
-      setConversations(list);
-      if (list.length > 0 && !active) {
-        await openConv(list[0].id);
-      }
-    } catch (err: any) {
-      setLoadErr(err.message || "Failed to load conversations.");
-    }
-  };
-
-  const openConv = async (id: string) => {
+  const openConv = useCallback(async (id: string) => {
     try {
       const detail = await apiFetch<any>(`/conversations/${id}`);
       setActive(detail);
@@ -40,7 +41,50 @@ export default function InboxPage() {
     } catch (err: any) {
       setNotice({ tone: "error", text: err.message || "Failed to open conversation." });
     }
-  };
+  }, []);
+
+  const loadList = useCallback(async (reset = true) => {
+    const reqId = ++listReqIdRef.current;
+    setLoadErr("");
+    if (reset) setLoadingList(true);
+    else setLoadingMore(true);
+    try {
+      const offset = reset ? 0 : convLenRef.current;
+      const qs = new URLSearchParams();
+      qs.set("limit", String(CONV_PAGE_SIZE));
+      qs.set("offset", String(offset));
+      if (days) qs.set("days", days);
+      if (statusFilter) qs.set("status", statusFilter);
+      const res = await apiFetchWithMeta<any[]>(`/conversations?${qs.toString()}`);
+      if (reqId !== listReqIdRef.current) return;
+      const rows = res.data || [];
+      setConvMeta(res.meta || {});
+      if (reset) {
+        setConversations(rows);
+        if (rows.length > 0) {
+          const currentActiveId = activeIdRef.current;
+          if (!currentActiveId || !rows.some((r) => r.id === currentActiveId)) {
+            void openConv(rows[0].id);
+          }
+        } else {
+          setActive(null);
+        }
+      } else {
+        setConversations((prev) => {
+          const seen = new Set(prev.map((x) => x.id));
+          return [...prev, ...rows.filter((x) => !seen.has(x.id))];
+        });
+      }
+    } catch (err: any) {
+      if (reqId !== listReqIdRef.current) return;
+      setLoadErr(err.message || "Failed to load conversations.");
+    } finally {
+      if (reqId === listReqIdRef.current) {
+        setLoadingList(false);
+        setLoadingMore(false);
+      }
+    }
+  }, [days, statusFilter, openConv]);
 
   const handleQualify = async () => {
     if (!active) return;
@@ -57,7 +101,7 @@ export default function InboxPage() {
     }
   };
 
-  useEffect(() => { loadList(); }, []);
+  useEffect(() => { loadList(true); }, [loadList]);
 
   const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -91,7 +135,7 @@ export default function InboxPage() {
         text: `Classified as "${res.classification.category}" (${Math.round(res.classification.confidence * 100)}%)${res.suppressed ? " — contact suppressed immediately." : ""}`,
       });
       await openConv(active.id);
-      await loadList();
+      await loadList(true);
     } catch (err: any) {
       setNotice({ tone: "error", text: err.message || "Failed to simulate reply." });
     }
@@ -101,7 +145,7 @@ export default function InboxPage() {
     return (
       <div>
         <PageHeader title="Communication Hub" description="Three-column inbox with deterministic opt-out enforcement." />
-        <ErrorState message={loadErr} onRetry={loadList} />
+        <ErrorState message={loadErr} onRetry={() => loadList(true)} />
       </div>
     );
   }
@@ -115,10 +159,37 @@ export default function InboxPage() {
 
       <Banner message={notice} onDismiss={() => setNotice(null)} className="mb-4" />
 
+      <div className="card p-3 mb-4 flex flex-wrap items-center gap-2">
+        <div className="flex rounded-lg bg-slate-100 p-0.5 text-xs">
+          {[
+            { value: "", label: "All" },
+            { value: "open", label: "Open" },
+            { value: "closed", label: "Closed" },
+          ].map((tab) => (
+            <button
+              key={tab.label}
+              type="button"
+              onClick={() => setStatusFilter(tab.value)}
+              className={`px-3 py-1.5 rounded-md font-medium transition-colors ${
+                statusFilter === tab.value ? "bg-white text-brand-700 shadow-sm" : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        <TimeRangeFilter value={days} onChange={setDays} ariaLabel="Filter conversations by time range" />
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Column 1: Conversations */}
-        <div className="card lg:col-span-3 divide-y divide-slate-100 h-fit">
-          <div className="px-4 py-3 text-xs font-semibold uppercase text-slate-500">Conversations ({conversations.length})</div>
+        <div ref={convScrollRef} className="card lg:col-span-3 divide-y divide-slate-100 h-fit max-h-[70vh] overflow-y-auto">
+          <div className="sticky top-0 z-10 bg-white px-4 py-3 text-xs font-semibold uppercase text-slate-500">
+            Conversations ({loadingList ? "…" : (convMeta.total ?? conversations.length)})
+          </div>
+          {loadingList && conversations.length === 0 && (
+            <div className="p-4 text-xs text-slate-500">Loading conversations…</div>
+          )}
           {conversations.map((c) => (
             <button
               key={c.id}
@@ -133,7 +204,17 @@ export default function InboxPage() {
               </div>
             </button>
           ))}
-          {conversations.length === 0 && <div className="p-4 text-xs text-slate-500">No conversations yet.</div>}
+          {!loadingList && conversations.length === 0 && <div className="p-4 text-xs text-slate-500">No conversations match the current filters.</div>}
+          <InfiniteScrollSentinel
+            loaded={conversations.length}
+            total={convMeta.total}
+            hasMore={Boolean(convMeta.has_more)}
+            isLoading={loadingList}
+            isFetchingMore={loadingMore}
+            onLoadMore={() => loadList(false)}
+            rootRef={convScrollRef}
+            itemLabel="threads"
+          />
         </div>
 
         {/* Column 2: Message Thread */}

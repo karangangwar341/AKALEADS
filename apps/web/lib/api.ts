@@ -56,9 +56,18 @@ export function setAuth(token: string, user: AuthUser): void {
   window.localStorage.setItem(USER_KEY, JSON.stringify(user));
 }
 
-type CacheEntry = { data: any; timestamp: number };
+export interface PaginationMeta {
+  total?: number;
+  limit?: number;
+  offset?: number;
+  has_more?: boolean;
+  days?: number | null;
+  request_id?: string;
+}
+
+type CacheEntry = { data: any; meta: PaginationMeta; timestamp: number };
 const _getCache = new Map<string, CacheEntry>();
-const _inFlightGets = new Map<string, Promise<any>>();
+const _inFlightGets = new Map<string, Promise<{ data: any; meta: PaginationMeta }>>();
 const DEFAULT_CACHE_TTL_MS = 60 * 1000; // 60s fresh window across page transitions
 let _cacheEpoch = 0;
 
@@ -101,7 +110,10 @@ export function subscribeApiLoading(listener: LoadingListener): () => void {
   };
 }
 
-export async function apiFetch<T = any>(path: string, init: RequestInit = {}): Promise<T> {
+export async function apiFetchWithMeta<T = any>(
+  path: string,
+  init: RequestInit = {}
+): Promise<{ data: T; meta: PaginationMeta }> {
   const method = (init.method || "GET").toUpperCase();
   const isGet = method === "GET" && !init.body;
   const cacheKey = path;
@@ -110,11 +122,11 @@ export async function apiFetch<T = any>(path: string, init: RequestInit = {}): P
   if (isGet && init.cache !== "no-store") {
     const cached = _getCache.get(cacheKey);
     if (cached && Date.now() - cached.timestamp < DEFAULT_CACHE_TTL_MS) {
-      return cached.data as T;
+      return { data: cached.data as T, meta: cached.meta };
     }
     const existing = _inFlightGets.get(cacheKey);
     if (existing) {
-      return existing as Promise<T>;
+      return existing as Promise<{ data: T; meta: PaginationMeta }>;
     }
   }
 
@@ -143,9 +155,10 @@ export async function apiFetch<T = any>(path: string, init: RequestInit = {}): P
         const msg = json?.error?.message || `Request failed (${resp.status})`;
         throw new Error(msg);
       }
+      const meta: PaginationMeta = json?.meta && typeof json.meta === "object" ? json.meta : {};
       if (isGet) {
         if (reqEpoch === _cacheEpoch) {
-          _getCache.set(cacheKey, { data: json.data, timestamp: Date.now() });
+          _getCache.set(cacheKey, { data: json.data, meta, timestamp: Date.now() });
         }
       } else {
         // Invalidate GET cache and advance epoch so stale in-flight GETs cannot repopulate cache or coalesce
@@ -153,7 +166,7 @@ export async function apiFetch<T = any>(path: string, init: RequestInit = {}): P
         _getCache.clear();
         _inFlightGets.clear();
       }
-      return json.data as T;
+      return { data: json.data as T, meta };
     } finally {
       _inFlightCount = Math.max(0, _inFlightCount - 1);
       _notifyLoading();
@@ -167,6 +180,11 @@ export async function apiFetch<T = any>(path: string, init: RequestInit = {}): P
     _inFlightGets.set(cacheKey, runner);
   }
   return runner;
+}
+
+export async function apiFetch<T = any>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await apiFetchWithMeta<T>(path, init);
+  return res.data;
 }
 
 export function formatINR(value: number | null | undefined): string {
