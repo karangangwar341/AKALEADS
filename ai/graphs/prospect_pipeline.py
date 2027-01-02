@@ -94,6 +94,7 @@ class ProspectState(TypedDict, total=False):
     skip_reason: str | None
     approval_id: str | None
     content_hash: str | None
+    auto_sent: bool
     human_decision: str | None
     reviewer_email: str | None
     review_note: str | None
@@ -902,9 +903,51 @@ def _node_create_approval_record(state: ProspectState) -> dict[str, Any]:
             )
         )
         approval_id = str(appr.id)
+        _, backend = get_checkpointer()
+
+        # Optional guarded auto-send: ONLY runs when admin enabled auto_send_enabled AND all 12 safety checks pass!
+        ws_row = db.scalar(select(ProviderAccount).where(ProviderAccount.provider_name == "workspace_config"))
+        ws_cfg = (ws_row.config_summary or {}) if ws_row else {}
+        if not is_whatsapp and bool(ws_cfg.get("auto_send_enabled", False)):
+            from integrations.email.auto_send import try_auto_send_approval
+
+            auto_res = try_auto_send_approval(
+                db,
+                approval=appr,
+                lead=lead,
+                opportunity_score=state.get("opportunity_score"),
+                ws_cfg=ws_cfg,
+                settings=get_settings(),
+            )
+            if auto_res.get("auto_sent"):
+                if run:
+                    run.current_node = "create_approval_record"
+                    run.status = "completed"
+                    run.completed_at = _utcnow()
+                    run.output_summary = {
+                        "audit_score": lead.audit_score,
+                        "opportunity_score": state.get("opportunity_score"),
+                        "approval_id": approval_id,
+                        "approval_created": True,
+                        "auto_sent": True,
+                        "provider_message_id": auto_res.get("provider_message_id"),
+                        "graph_engine": "langgraph",
+                        "checkpoint_backend": backend,
+                        "checkpoint_thread_id": str(run_id),
+                    }
+                _record_step(
+                    db,
+                    run_id,
+                    "create_approval_record",
+                    "completed",
+                    t0,
+                    {"approval_id": approval_id, "auto_sent": True, "checks_passed": len(auto_res.get("checks") or {})},
+                )
+                db.commit()
+                return {"approval_id": approval_id, "content_hash": appr.content_hash, "auto_sent": True, "status": "completed"}
+
         lead.status = LeadStatus.READY_FOR_REVIEW.value
         lead.last_activity_at = _utcnow()
-        _, backend = get_checkpointer()
         if run:
             run.current_node = "human_approval_gate"
             run.status = "waiting_approval"
@@ -913,12 +956,13 @@ def _node_create_approval_record(state: ProspectState) -> dict[str, Any]:
                 "opportunity_score": state.get("opportunity_score"),
                 "approval_id": approval_id,
                 "approval_created": True,
+                "auto_sent": False,
                 "graph_engine": "langgraph",
                 "checkpoint_backend": backend,
                 "checkpoint_thread_id": str(run_id),
             }
         emit_event(db, "approval.requested", approval_id, {"lead_id": str(lead.id), "thread_id": str(run_id)})
-        _record_step(db, run_id, "create_approval_record", "completed", t0, {"approval_id": approval_id, "content_hash": chash[:16]})
+        _record_step(db, run_id, "create_approval_record", "completed", t0, {"approval_id": approval_id, "content_hash": chash[:16], "auto_sent": False})
         db.add(
             Activity(
                 lead_id=lead.id,
@@ -928,7 +972,7 @@ def _node_create_approval_record(state: ProspectState) -> dict[str, Any]:
             )
         )
         db.commit()
-        return {"approval_id": approval_id, "content_hash": chash, "status": "waiting_approval"}
+        return {"approval_id": approval_id, "content_hash": chash, "auto_sent": False, "status": "waiting_approval"}
     finally:
         if owns:
             db.close()
@@ -1044,6 +1088,12 @@ def _route_after_eligibility(state: ProspectState) -> Literal["approve", "skip"]
     return "skip"
 
 
+def _route_after_approval_created(state: ProspectState) -> Literal["done", "gate"]:
+    if state.get("auto_sent"):
+        return "done"
+    return "gate"
+
+
 def compile_prospect_graph():
     saver, backend = get_checkpointer()
     builder = StateGraph(ProspectState)
@@ -1076,7 +1126,11 @@ def compile_prospect_graph():
         _route_after_eligibility,
         {"approve": "create_approval_record", "skip": "complete_without_approval"},
     )
-    builder.add_edge("create_approval_record", "human_approval_gate")
+    builder.add_conditional_edges(
+        "create_approval_record",
+        _route_after_approval_created,
+        {"done": END, "gate": "human_approval_gate"},
+    )
     builder.add_edge("human_approval_gate", "finalize_after_review")
     builder.add_edge("finalize_after_review", END)
     builder.add_edge("complete_without_approval", END)

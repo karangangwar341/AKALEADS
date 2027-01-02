@@ -49,11 +49,16 @@ class WorkspaceSettingsPayload(BaseModel):
     default_daily_limit: int = Field(default=15, ge=1, le=500)
     discovery_per_cycle: int = Field(default=10, ge=1, le=50)
     max_total_leads_per_campaign: int = Field(default=200, ge=10, le=5000)
+    auto_send_enabled: bool = False
+    auto_send_min_score: int = Field(default=75, ge=0, le=100)
+    auto_send_daily_cap: int = Field(default=10, ge=1, le=100)
     apply_to_existing_campaigns: bool = False
 
 
 @router.get("/settings/workspace")
 def get_workspace_settings(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    from integrations.email.auto_send import count_auto_sent_today
+
     row = db.scalar(select(ProviderAccount).where(ProviderAccount.provider_name == "workspace_config"))
     cfg = (row.config_summary or {}) if row else {}
     return success_response({
@@ -63,6 +68,10 @@ def get_workspace_settings(db: Session = Depends(get_db), _: User = Depends(get_
         "default_daily_limit": int(cfg.get("default_daily_limit", 15)),
         "discovery_per_cycle": int(cfg.get("discovery_per_cycle", 10)),
         "max_total_leads_per_campaign": int(cfg.get("max_total_leads_per_campaign", 200)),
+        "auto_send_enabled": bool(cfg.get("auto_send_enabled", False)),
+        "auto_send_min_score": int(cfg.get("auto_send_min_score", 75)),
+        "auto_send_daily_cap": int(cfg.get("auto_send_daily_cap", 10)),
+        "auto_sent_today": count_auto_sent_today(db),
     })
 
 
@@ -72,6 +81,8 @@ def update_workspace_settings(
     db: Session = Depends(get_db),
     user: User = Depends(require_roles("admin", "owner")),
 ):
+    from integrations.email.auto_send import count_auto_sent_today
+
     row = db.scalar(select(ProviderAccount).where(ProviderAccount.provider_name == "workspace_config"))
     booking_url = payload.booking_url.strip()[:300]
     if booking_url and not booking_url.lower().startswith(("http://", "https://")):
@@ -84,6 +95,9 @@ def update_workspace_settings(
         "default_daily_limit": payload.default_daily_limit,
         "discovery_per_cycle": payload.discovery_per_cycle,
         "max_total_leads_per_campaign": payload.max_total_leads_per_campaign,
+        "auto_send_enabled": bool(payload.auto_send_enabled),
+        "auto_send_min_score": int(payload.auto_send_min_score),
+        "auto_send_daily_cap": int(payload.auto_send_daily_cap),
     }
     if not row:
         row = ProviderAccount(
@@ -111,11 +125,14 @@ def update_workspace_settings(
             "default_daily_limit": cfg["default_daily_limit"],
             "discovery_per_cycle": cfg["discovery_per_cycle"],
             "max_total_leads_per_campaign": cfg["max_total_leads_per_campaign"],
+            "auto_send_enabled": cfg["auto_send_enabled"],
+            "auto_send_min_score": cfg["auto_send_min_score"],
+            "auto_send_daily_cap": cfg["auto_send_daily_cap"],
             "campaigns_updated": campaigns_updated,
         },
     ))
     db.commit()
-    return success_response({**cfg, "campaigns_updated": campaigns_updated})
+    return success_response({**cfg, "campaigns_updated": campaigns_updated, "auto_sent_today": count_auto_sent_today(db)})
 
 
 class CompanyProfileScanPayload(BaseModel):

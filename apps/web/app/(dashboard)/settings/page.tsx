@@ -21,6 +21,10 @@ export default function SettingsPage() {
     default_daily_limit: 15,
     discovery_per_cycle: 10,
     max_total_leads_per_campaign: 200,
+    auto_send_enabled: false,
+    auto_send_min_score: 75,
+    auto_send_daily_cap: 10,
+    auto_sent_today: 0,
     apply_to_existing_campaigns: false,
   });
   const [wsMsg, setWsMsg] = useState("");
@@ -69,6 +73,10 @@ export default function SettingsPage() {
             default_daily_limit: Number(w.default_daily_limit ?? 15),
             discovery_per_cycle: Number(w.discovery_per_cycle ?? 10),
             max_total_leads_per_campaign: Number(w.max_total_leads_per_campaign ?? 200),
+            auto_send_enabled: Boolean(w.auto_send_enabled),
+            auto_send_min_score: Number(w.auto_send_min_score ?? 75),
+            auto_send_daily_cap: Number(w.auto_send_daily_cap ?? 10),
+            auto_sent_today: Number(w.auto_sent_today ?? 0),
             apply_to_existing_campaigns: false,
           });
         }
@@ -264,6 +272,79 @@ export default function SettingsPage() {
             />
             Apply this daily limit ({ws.default_daily_limit}/day) to all existing active, draft, and paused campaigns now
           </label>
+        </div>
+
+        {/* Autonomous Email Sending (Guarded Auto-Send) */}
+        <div
+          className={`rounded-lg border p-3.5 space-y-3 ${
+            ws.auto_send_enabled ? "border-amber-300 bg-amber-50/70" : "border-slate-200 bg-slate-50/70"
+          }`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-800">
+                Auto-Send Emails Without Approval (Checklist-Guarded)
+              </h3>
+              <p className="text-[11px] text-slate-600 mt-0.5">
+                When enabled, email proposals that pass <strong>all 12 safety checks</strong> are sent automatically via Resend. Anything that fails even one check stays in Approval Center for manual review. WhatsApp proposals are never auto-sent.
+              </p>
+            </div>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold border ${
+                ws.auto_send_enabled
+                  ? "bg-amber-100 text-amber-800 border-amber-300"
+                  : "bg-emerald-50 text-emerald-700 border-emerald-200"
+              }`}
+            >
+              {ws.auto_send_enabled ? "Auto-Send ON (Guarded)" : "Manual Approval Only"}
+            </span>
+          </div>
+
+          <label className="inline-flex items-center gap-2.5 text-xs font-medium text-slate-800 cursor-pointer">
+            <input
+              type="checkbox"
+              role="switch"
+              aria-checked={ws.auto_send_enabled}
+              className="h-4 w-4 rounded border-slate-300"
+              checked={ws.auto_send_enabled}
+              onChange={(e) => setWs({ ...ws, auto_send_enabled: e.target.checked })}
+            />
+            Enable automatic email sending when ALL safety checklist items pass
+          </label>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label htmlFor="ws-auto-min-score" className="label">Min Opportunity Score (0–100)</label>
+              <input
+                id="ws-auto-min-score"
+                className="input text-xs tabular-nums"
+                type="number"
+                min={0}
+                max={100}
+                value={ws.auto_send_min_score}
+                onChange={(e) => setWs({ ...ws, auto_send_min_score: Number(e.target.value) })}
+              />
+            </div>
+            <div>
+              <label htmlFor="ws-auto-daily-cap" className="label">Max Auto-Sent Emails / Day</label>
+              <input
+                id="ws-auto-daily-cap"
+                className="input text-xs tabular-nums"
+                type="number"
+                min={1}
+                max={100}
+                value={ws.auto_send_daily_cap}
+                onChange={(e) => setWs({ ...ws, auto_send_daily_cap: Number(e.target.value) })}
+              />
+            </div>
+            <div className="flex flex-col justify-end text-xs text-slate-600 pb-1">
+              <span>Auto-sent today: <strong className="tabular-nums text-slate-900">{ws.auto_sent_today} / {ws.auto_send_daily_cap}</strong></span>
+            </div>
+          </div>
+
+          <p className="text-[11px] text-slate-600">
+            Required checklist: valid email (no WhatsApp) · suppression &amp; wildcard clear · zero placeholders · no markdown asterisks · opt-out (&apos;unsubscribe&apos;) present · score threshold met · quiet hours respected · global daily cap &amp; campaign limit ok · live Resend provider configured.
+          </p>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
