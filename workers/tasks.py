@@ -70,6 +70,7 @@ def run_campaign_batch(
         select(func.count(AgentRun.id)).where(
             AgentRun.campaign_id == camp.id,
             AgentRun.created_at >= today_start,
+            AgentRun.status != "failed",
         )
     ) or 0
     remaining = max(0, int(camp.daily_limit) - int(runs_today))
@@ -365,6 +366,7 @@ def run_autonomous_growth_cycle(db, *, max_discovery_per_campaign: int | None = 
                 select(func.count(AgentRun.id)).where(
                     AgentRun.campaign_id == camp.id,
                     AgentRun.created_at >= today_start,
+                    AgentRun.status != "failed",
                 )
             ) or 0
         )

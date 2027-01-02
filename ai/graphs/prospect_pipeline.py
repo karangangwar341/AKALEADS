@@ -841,6 +841,7 @@ def _node_create_approval_record(state: ProspectState) -> dict[str, Any]:
             camp_criteria = (camp.qualification_criteria or {}) if camp else {}
             wa_prompt = str(camp_criteria.get("messaging_prompt") or "").strip()
             wa_refs = list(camp_criteria.get("reference_links") or [])
+            from security.share_links import build_audit_share_url
             wa_url = build_audit_share_url(latest_audit.id, db=db, business_name=lead.business_name, ttl_days=60, created_by="langgraph-runtime") if latest_audit else ""
             wa_gw = _build_gateway()
             wa_res = wa_gw.draft_whatsapp_proposal(
