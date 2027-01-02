@@ -63,18 +63,23 @@ def _has_any(hay: str, terms: tuple[str, ...]) -> bool:
 
 
 def _match_terms(text: str, keywords: list[str], extra_hrefs: str = "") -> list[str]:
-    """Match keywords safely with word boundaries for short terms so 'price' doesn't hit 'apricot'."""
+    """Match keywords accurately using word boundaries so 'rs.' doesn't hit 'orders.' and 'd pharm' doesn't hit 'and pharmacy'."""
     combined = f"{text}\n{extra_hrefs}"
     hits: list[str] = []
     for kw in keywords:
         k = kw.lower().strip()
         if not k:
             continue
-        if k in {"₹", "rs.", "wa.me", "tel:", "mailto:"} or " " in k or "." in k:
+        if k in {"₹", "wa.me", "tel:", "mailto:"}:
             if k in combined:
                 hits.append(kw)
+        elif k in {"rs.", "inr"}:
+            # Must look like an actual price figure (e.g. 'Rs. 120', 'Rs 50', 'INR 250')
+            if re.search(rf"(?<![a-z]){re.escape(k)}\s*\d", combined):
+                hits.append(kw)
         else:
-            if re.search(rf"\b{re.escape(k)}\b", combined):
+            pattern = re.sub(r"\s+", r"\\s+", re.escape(k))
+            if re.search(rf"(?<![a-z0-9]){pattern}(?![a-z0-9])", combined):
                 hits.append(kw)
     return hits
 
@@ -118,35 +123,35 @@ _PHARMACY_CHECKS: list[dict[str, Any]] = [
         "key": "medicine_catalog",
         "label": "Public medicine catalog / available stock list",
         "severity": "high",
-        "keywords": ["medicine", "medicines", "tablet", "tablets", "syrup", "capsule", "capsules", "otc", "catalogue", "catalog", "drug list", "pharma product", "search medicine", "generic medicine", "buy medicine"],
+        "keywords": ["medicine catalog", "medicine catalogue", "catalogue", "catalog", "drug list", "search medicine", "search medicines", "order medicine", "order medicines", "buy medicine", "buy medicines", "generic medicine", "add to cart", "pharma product", "otc", "tablets", "syrups", "capsules"],
         "recommendation": "Publish a searchable, easy-to-update list of available medicines and OTC stock so customers can check availability online.",
     },
     {
         "key": "price_transparency",
         "label": "Medicine price / MRP / buying-selling rate transparency",
         "severity": "high",
-        "keywords": ["mrp", "buying price", "selling price", "rate list", "price list", "unit price", "₹", "rs.", "inr", "price transparency", "pricing", "tariff"],
+        "keywords": ["mrp", "buying price", "selling price", "rate list", "price list", "unit price", "₹", "rs.", "inr", "price transparency"],
         "recommendation": "Display transparent pricing (MRP and applicable buying/selling price details where relevant) alongside listed medicines.",
     },
     {
         "key": "pharmacist_credentials",
         "label": "Registered pharmacist name & credentials displayed",
         "severity": "high",
-        "keywords": ["pharmacist", "b.pharm", "b pharm", "d.pharm", "d pharm", "m.pharm", "m pharm", "registered pharmacist", "chief pharmacist", "pharmacy council", "pci reg", "reg. no", "registration number"],
+        "keywords": ["registered pharmacist", "chief pharmacist", "pharmacist name", "b.pharm", "b pharm", "d.pharm", "d pharm", "m.pharm", "m pharm", "pharmacy council", "pci reg", "pharmacist"],
         "recommendation": "Display the registered pharmacist's name, qualification, and registration details prominently to build customer trust and transparency readiness.",
     },
     {
         "key": "drug_license_compliance",
         "label": "Drug license / regulatory compliance & disclosure details",
         "severity": "high",
-        "keywords": ["drug license", "drug licence", "dl no", "license no", "licence no", "form 20", "form 21", "gstin", "gst no", "cdsco", "fssai", "compliance", "public disclosure", "retail drug"],
+        "keywords": ["drug license", "drug licence", "dl no", "license no", "licence no", "form 20", "form 21", "gstin", "gst no", "cdsco", "public disclosure", "retail drug license"],
         "recommendation": "Add a dedicated store compliance section showing drug license / registration info and store policies (verify applicable official guidelines before publishing).",
     },
     {
         "key": "pharmacy_convenience",
         "label": "Store timings, prescription upload & direct WhatsApp / order flow",
         "severity": "medium",
-        "keywords": ["prescription", "upload prescription", "store timing", "opening hours", "open now", "24x7", "24/7", "home delivery", "whatsapp", "wa.me", "order online", "refill"],
+        "keywords": ["upload prescription", "prescription", "store timing", "opening hours", "open now", "24x7", "24/7", "home delivery", "whatsapp", "wa.me", "order online", "refill"],
         "recommendation": "Expose store hours, prescription upload or enquiry, and a direct WhatsApp/call CTA for faster local orders.",
     },
 ]

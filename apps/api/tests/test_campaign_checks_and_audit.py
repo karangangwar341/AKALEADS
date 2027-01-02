@@ -58,6 +58,27 @@ def test_pharmacy_checklist_detects_missing_and_found_items():
     assert r_missing == []
 
 
+def test_pharmacy_checklist_avoids_substring_false_positives():
+    """'orders.', 'and pharmacy', and 'from pharmeasy' must NEVER trigger rs. / d pharm / m pharm."""
+    checklist = build_campaign_checklist(PHARMACY_CAMPAIGN)
+    tricky_html = (
+        "<html><body>"
+        "<h1>Trusted Doctors. Fast Orders. Years.</h1>"
+        "<p>Quality medicines and pharmacy services from pharmeasy partners. Compliance assured.</p>"
+        "</body></html>"
+    )
+    text, hrefs = extract_searchable_text_and_hrefs(tricky_html)
+    checks, missing = evaluate_campaign_checklist(
+        checklist, combined_text=text, combined_hrefs=hrefs, homepage_url="https://example.test", pages_checked=1
+    )
+    by_key = {c["key"]: c["status"] for c in checks}
+    assert by_key["price_transparency"] == "missing"
+    assert by_key["pharmacist_credentials"] == "missing"
+    assert by_key["drug_license_compliance"] == "missing"
+    assert by_key["medicine_catalog"] == "missing"
+    assert len(missing) == len(checklist)
+
+
 def test_school_and_custom_checklists_are_industry_agnostic():
     school_checks = build_campaign_checklist({
         "name": "Lucknow CBSE Schools",
