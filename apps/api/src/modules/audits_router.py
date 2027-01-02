@@ -372,9 +372,23 @@ async def create_lead_audit(lead_id: UUID, payload: RunAuditRequest | None = Non
                         actor_name="Website Auditor",
                     ))
                     break
+        res_meta = result.page_metadata or {}
+        op_meta = res_meta.get("online_presence") or {}
+        gbp_meta = op_meta.get("google_business") or {}
         opp, brk = calculate_opportunity_score(
-            specialty=lead.specialty, city=lead.city, website_url=lead.website_url,
-            audit_score=result.overall_score, has_email=bool(lead.email), has_phone=bool(lead.phone), verified=lead.verified,
+            specialty=lead.specialty,
+            city=lead.city,
+            website_url=lead.website_url,
+            audit_score=result.overall_score,
+            has_email=bool(lead.email),
+            has_phone=bool(lead.phone),
+            verified=lead.verified,
+            business_name=lead.business_name,
+            campaign_fit_score=res_meta.get("campaign_fit_score"),
+            online_presence_score=op_meta.get("score"),
+            google_rating=gbp_meta.get("rating") if gbp_meta.get("status") == "available" else None,
+            google_reviews=gbp_meta.get("reviews_count") if gbp_meta.get("status") == "available" else None,
+            is_social_only=bool(res_meta.get("is_social_only")),
         )
         lead.opportunity_score = opp
         lead.score_breakdown = brk

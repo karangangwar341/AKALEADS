@@ -49,11 +49,41 @@ def test_select_priority_internal_links_uses_sitemap_and_campaign_keywords():
 
 
 def test_no_website_scores_higher_than_decent_website():
-    no_web, b1 = calculate_opportunity_score(specialty="pharmacy", city="Lucknow", website_url="", has_phone=True)
-    with_web, b2 = calculate_opportunity_score(specialty="pharmacy", city="Lucknow", website_url="https://x.in", audit_score=80.0, has_phone=True)
-    assert b1["factors"]["website_gap"] == 98.0
-    assert b1["factors"]["service_fit"] == 95.0
+    no_web, b1 = calculate_opportunity_score(specialty="pharmacy", city="Lucknow", website_url="", has_phone=True, business_name="Local Chemist")
+    with_web, b2 = calculate_opportunity_score(specialty="pharmacy", city="Lucknow", website_url="https://x.in", audit_score=80.0, has_phone=True, business_name="Local Chemist")
+    assert b1["factors"]["digital_gap"] == 98.0
+    assert b1["factors"]["service_fit"] == 96.0
     assert no_web > with_web
+
+
+def test_scorer_v2_penalizes_large_chains_and_rewards_campaign_gaps():
+    local_score, local_b = calculate_opportunity_score(
+        business_name="Shakun Medical Store",
+        specialty="pharmacy",
+        city="Lucknow",
+        website_url="https://shakunsales.com",
+        audit_score=60.0,
+        campaign_fit_score=40.0,
+        online_presence_score=43.5,
+        google_reviews=42,
+        has_email=True,
+    )
+    chain_score, chain_b = calculate_opportunity_score(
+        business_name="Apollo Pharmacy INDRA NAGAR LUCKNOW",
+        specialty="pharmacy",
+        city="Lucknow",
+        website_url="https://www.apollopharmacy.in",
+        audit_score=87.0,
+        campaign_fit_score=80.0,
+        online_presence_score=85.0,
+        has_email=True,
+    )
+    assert local_b["is_large_chain"] is False
+    assert chain_b["is_large_chain"] is True
+    assert chain_b["chain_penalty"] == 22.0
+    assert local_score >= 75.0
+    assert chain_score < 50.0
+    assert local_score > chain_score + 25.0
 
 
 def test_no_website_online_presence_audit_and_whatsapp_proposal():

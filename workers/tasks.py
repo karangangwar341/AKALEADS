@@ -262,6 +262,7 @@ def discover_for_campaign(db, campaign_id: UUID, *, max_discovery: int = 6) -> d
             website_url=url,
             has_email=bool(rec.get("email")),
             has_phone=bool(rec.get("phone")),
+            business_name=cleaned_name,
         )
         lead = Lead(
             business_name=cleaned_name,

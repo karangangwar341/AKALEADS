@@ -441,6 +441,14 @@ def _node_calculate_opportunity_score(state: ProspectState) -> dict[str, Any]:
         lead = db.get(Lead, lead_id)
         if run:
             run.current_node = "calculate_opportunity_score"
+        latest_audit = db.scalars(
+            select(WebsiteAudit)
+            .where(WebsiteAudit.lead_id == lead.id, WebsiteAudit.status == "completed")
+            .order_by(WebsiteAudit.created_at.desc())
+        ).first()
+        audit_meta = (latest_audit.page_metadata or {}) if latest_audit else {}
+        op_meta = audit_meta.get("online_presence") or {}
+        gbp_meta = op_meta.get("google_business") or {}
         opp_score, breakdown = calculate_opportunity_score(
             specialty=lead.specialty,
             city=lead.city,
@@ -449,6 +457,12 @@ def _node_calculate_opportunity_score(state: ProspectState) -> dict[str, Any]:
             has_email=bool(lead.email),
             has_phone=bool(lead.phone),
             verified=lead.verified,
+            business_name=lead.business_name,
+            campaign_fit_score=audit_meta.get("campaign_fit_score"),
+            online_presence_score=op_meta.get("score"),
+            google_rating=gbp_meta.get("rating") if gbp_meta.get("status") == "available" else None,
+            google_reviews=gbp_meta.get("reviews_count") if gbp_meta.get("status") == "available" else None,
+            is_social_only=bool(audit_meta.get("is_social_only")),
         )
         lead.opportunity_score = opp_score
         lead.score_breakdown = breakdown
