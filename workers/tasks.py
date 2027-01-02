@@ -84,19 +84,21 @@ def run_campaign_batch(
 
     # Prioritize no-website leads first when campaign sets website_filter='prefer_no_website' or 'no_website_only'
     candidates: list[Lead] = []
+    skipped = 0
     for cl in assigned:
         lead = db.get(Lead, cl.lead_id)
         if not lead or lead.status in excluded_statuses:
+            skipped += 1
             continue
         has_web = bool((lead.website_url or "").strip())
         if website_filter == "no_website_only" and has_web:
+            skipped += 1
             continue
         candidates.append(lead)
     if website_filter in {"prefer_no_website", "no_website_only"}:
         candidates.sort(key=lambda l: (0 if not (l.website_url or "").strip() else 1, -(float(l.opportunity_score or 0.0))))
 
     processed = 0
-    skipped = 0
     results: list[dict] = []
     for lead in candidates:
         if processed >= effective_limit:

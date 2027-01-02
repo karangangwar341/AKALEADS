@@ -58,15 +58,18 @@ jobs:
           import json
           from database.session import SessionLocal
           from events.outbox import publish_unpublished_events
+          from integrations.email.auto_send import auto_send_pending_sweep
           from workers.followup_scheduler import queue_eligible_followups
           from workers.tasks import run_autonomous_growth_cycle
 
           with SessionLocal() as db:
               cycle = run_autonomous_growth_cycle(db)
+              auto_send = auto_send_pending_sweep(db)
               published = publish_unpublished_events(db)
               followups = queue_eligible_followups(db, enforce_quiet_hours=True)
               print(json.dumps({
                   "cycle": cycle,
+                  "auto_send_sweep": auto_send,
                   "outbox_published": published,
                   "followups_queued": followups,
               }, indent=2, default=str))

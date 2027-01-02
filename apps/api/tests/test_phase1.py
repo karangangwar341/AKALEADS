@@ -343,7 +343,7 @@ async def test_pipeline_suppressed_email_skips_approval(isolated_db):
 
 async def test_pipeline_missing_email_skips_approval(isolated_db):
     db, _ = isolated_db
-    lead = _make_lead(db, email="")
+    lead = _make_lead(db, email="", phone="")
 
     result = await run_prospect_pipeline(db, lead_id=lead.id, skip_live_crawl=True)
     assert result["status"] == "completed"

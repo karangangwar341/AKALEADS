@@ -134,6 +134,44 @@ def test_auto_send_is_fail_closed_across_every_checklist_item():
         assert not ok and checks["provider_configured"] is False
 
 
+def test_auto_send_blocks_junk_scraped_emails_and_generic_names():
+    Base.metadata.create_all(bind=engine)
+    with SessionLocal() as db:
+        base_cfg = {"auto_send_enabled": True, "auto_send_min_score": 70, "auto_send_daily_cap": 10}
+        # Blocked provider domain (exa.ai) & press@ prefix
+        lead, appr = _seed_lead_and_approval(db, email="press@exa.ai", body=GOOD_BODY)
+        ok, checks = evaluate_auto_send_checklist(
+            db, lead=lead, recipient="press@exa.ai", subject=appr.subject, body=GOOD_BODY,
+            opportunity_score=95.0, campaign_id=None, ws_cfg=base_cfg, settings=_fake_settings(),
+        )
+        assert not ok and checks["recipient_not_blocked_or_junk"] is False
+
+        # Blocked aggregator/chain email
+        ok2, checks2 = evaluate_auto_send_checklist(
+            db, lead=lead, recipient="brandlisting@apollopharmacy.org", subject=appr.subject, body=GOOD_BODY,
+            opportunity_score=95.0, campaign_id=None, ws_cfg=base_cfg, settings=_fake_settings(),
+        )
+        assert not ok2 and checks2["recipient_not_blocked_or_junk"] is False
+
+        # Generic placeholder business name
+        generic_lead = Lead(
+            business_name="pharmacies",
+            normalized_name=f"pharmacies {uuid4().hex[:6]}",
+            specialty="pharmacy",
+            city="Lucknow",
+            email="hello@localshop.in",
+            opportunity_score=90.0,
+            status="ready_for_review",
+        )
+        db.add(generic_lead)
+        db.commit()
+        ok3, checks3 = evaluate_auto_send_checklist(
+            db, lead=generic_lead, recipient="hello@localshop.in", subject=appr.subject, body=GOOD_BODY,
+            opportunity_score=90.0, campaign_id=None, ws_cfg=base_cfg, settings=_fake_settings(),
+        )
+        assert not ok3 and checks3["valid_business_name"] is False
+
+
 def test_auto_send_dispatches_and_respects_daily_cap():
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:

@@ -33,6 +33,51 @@ logger = logging.getLogger("aka.email.auto_send")
 _EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$")
 _PLACEHOLDER_RE = re.compile(r"\[(?:your|recipient|insert|add|enter|name|position|title|clinic|company)[^\]]*\]", re.I)
 
+_BLOCKED_DOMAINS = frozenset({
+    "exa.ai", "apify.com", "openai.com", "anthropic.com", "google.com", "googleapis.com",
+    "gstatic.com", "facebook.com", "instagram.com", "twitter.com", "x.com", "linkedin.com",
+    "youtube.com", "tiktok.com", "whatsapp.com", "justdial.com", "indiamart.com",
+    "sulekha.com", "practo.com", "1mg.com", "pharmeasy.in", "netmeds.com", "lybrate.com",
+    "apollopharmacy.org", "apollopharmacy.in", "medplusmart.com", "truemeds.in",
+    "sentry.io", "cloudflare.com", "github.com", "wix.com", "wordpress.com",
+    "squarespace.com", "shopify.com", "godaddy.com", "example.com", "example.test",
+})
+
+_BLOCKED_LOCAL_PREFIXES = (
+    "press", "media", "pr", "noreply", "no-reply", "donotreply", "do-not-reply",
+    "postmaster", "hostmaster", "abuse", "security", "privacy", "legal", "dpo",
+    "dmca", "webmaster", "brandlisting", "listings", "bounce", "mailer-daemon",
+)
+
+_GENERIC_BUSINESS_NAMES = frozenset({
+    "pharmacies", "pharmacy", "medical store", "medical stores", "chemist", "chemists",
+    "order medicine online", "buy medicine online", "online pharmacy",
+    "clinic", "clinics", "hospital", "hospitals", "school", "schools",
+    "restaurant", "restaurants", "store", "shop", "business", "unknown",
+})
+
+
+def _is_trusted_recipient(recipient: str, lead: Lead) -> tuple[bool, bool]:
+    """Return (recipient_not_blocked, valid_business_name)."""
+    rec = (recipient or "").strip().lower()
+    if "@" not in rec:
+        return False, False
+    local, domain = rec.split("@", 1)
+    domain = domain.strip().rstrip(".")
+    # Match exact or subdomain of blocked domains
+    domain_blocked = any(domain == bd or domain.endswith("." + bd) for bd in _BLOCKED_DOMAINS)
+    lead_dom = (lead.website_domain or "").strip().lower().lstrip("www.")
+    lead_domain_blocked = bool(lead_dom) and any(lead_dom == bd or lead_dom.endswith("." + bd) for bd in _BLOCKED_DOMAINS)
+    # Match exact local-part or prefix with separator (e.g. press, press-in, no-reply)
+    local_base = local.split("+", 1)[0]
+    local_blocked = local_base in _BLOCKED_LOCAL_PREFIXES or any(
+        local_base.startswith(p + ".") or local_base.startswith(p + "-") or local_base.startswith(p + "_")
+        for p in _BLOCKED_LOCAL_PREFIXES
+    )
+    name_norm = re.sub(r"\s+", " ", (lead.business_name or "").strip().lower())
+    name_ok = bool(name_norm) and name_norm not in _GENERIC_BUSINESS_NAMES and len(name_norm) >= 3
+    return (not domain_blocked and not lead_domain_blocked and not local_blocked), name_ok
+
 
 def count_auto_sent_today(db: Session) -> int:
     today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -85,9 +130,12 @@ def evaluate_auto_send_checklist(
         except Exception:
             campaign_ok = False
 
+    recipient_trusted, name_ok = _is_trusted_recipient(rec, lead)
     checks: dict[str, bool] = {
         "auto_send_enabled": bool(ws_cfg.get("auto_send_enabled", False)),
         "email_channel_only": email_ok,
+        "recipient_not_blocked_or_junk": recipient_trusted,
+        "valid_business_name": name_ok,
         "suppression_clear": not suppressed,
         "subject_and_body_present": bool((subject or "").strip() and len((body or "").strip()) >= 40),
         "zero_placeholders": not bool(_PLACEHOLDER_RE.search(body or "")),
@@ -224,4 +272,66 @@ def try_auto_send_approval(
         "failed_checks": [],
         "message_id": str(msg.id),
         "provider_message_id": send_res.provider_message_id,
+    }
+
+
+def auto_send_pending_sweep(db: Session, *, max_send: int = 20) -> dict[str, Any]:
+    """
+    Evaluate existing pending email approvals against the full fail-closed auto-send
+    checklist (ordered highest opportunity_score first). Leaves failing items safely
+    pending for human review and commits each successful send immediately.
+    """
+    from config import get_settings
+    from database.models import ProviderAccount
+
+    ws_row = db.scalar(select(ProviderAccount).where(ProviderAccount.provider_name == "workspace_config"))
+    ws_cfg = (ws_row.config_summary or {}) if ws_row else {}
+    if not bool(ws_cfg.get("auto_send_enabled", False)):
+        return {"enabled": False, "checked": 0, "auto_sent": 0, "skipped": 0, "sent_recipients": [], "failed_reasons": {}}
+
+    settings = get_settings()
+    pending_rows = db.execute(
+        select(Approval, Lead)
+        .join(Lead, Lead.id == Approval.lead_id)
+        .where(
+            Approval.status == ApprovalStatus.PENDING.value,
+            ~Approval.recipient_email.ilike("whatsapp:%"),
+        )
+        .order_by(Lead.opportunity_score.desc().nulls_last(), Approval.created_at.asc())
+    ).all()
+
+    checked = 0
+    auto_sent = 0
+    skipped = 0
+    sent_recipients: list[str] = []
+    failed_reasons: dict[str, int] = {}
+
+    for appr, lead in pending_rows:
+        if auto_sent >= max_send:
+            break
+        checked += 1
+        res = try_auto_send_approval(
+            db,
+            approval=appr,
+            lead=lead,
+            opportunity_score=lead.opportunity_score,
+            ws_cfg=ws_cfg,
+            settings=settings,
+        )
+        if res.get("auto_sent"):
+            db.commit()
+            auto_sent += 1
+            sent_recipients.append(appr.recipient_email)
+        else:
+            skipped += 1
+            for reason in res.get("failed_checks", []):
+                failed_reasons[reason] = failed_reasons.get(reason, 0) + 1
+
+    return {
+        "enabled": True,
+        "checked": checked,
+        "auto_sent": auto_sent,
+        "skipped": skipped,
+        "sent_recipients": sent_recipients,
+        "failed_reasons": failed_reasons,
     }
