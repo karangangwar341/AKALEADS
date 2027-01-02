@@ -6,7 +6,7 @@ import hmac
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -35,7 +35,11 @@ class RunAuditRequest(BaseModel):
     force_browser: bool = False
 
 
-from security.share_links import sign_audit_share_token as _sign_audit_share_token, verify_audit_share_token as _verify_audit_share_token
+from security.share_links import (
+    create_short_audit_share_link,
+    resolve_audit_share_token,
+    revoke_audit_share_links,
+)
 
 
 _PUBLIC_PSI_ALLOWLIST = (
@@ -134,14 +138,21 @@ def create_audit_share_link(
     audit = db.get(WebsiteAudit, audit_id)
     if not audit:
         raise NotFoundError("WebsiteAudit", str(audit_id))
+    lead = db.get(Lead, audit.lead_id)
     capped_days = max(1, min(int(ttl_days), 90))
-    token, exp = _sign_audit_share_token(audit.id, ttl_days=capped_days)
+    token, exp = create_short_audit_share_link(
+        db,
+        audit_id=audit.id,
+        business_name=lead.business_name if lead else "report",
+        ttl_days=capped_days,
+        created_by=user.email,
+    )
     db.add(AuditLog(
         actor_email=user.email,
         action="audit.share_link_created",
         resource_type="website_audit",
         resource_id=str(audit.id),
-        details={"ttl_days": capped_days},
+        details={"ttl_days": capped_days, "format": "short_opaque_sha256"},
     ))
     db.commit()
     return success_response({
@@ -153,13 +164,39 @@ def create_audit_share_link(
     })
 
 
-@router.get("/public/audits/{token}")
-def get_public_shared_audit(token: str, db: Session = Depends(get_db)):
-    """Read-only public audit report signed via HMAC; tracks views as buyer intent without exposing internal data."""
-    audit_id = _verify_audit_share_token(token)
+@router.delete("/audits/{audit_id}/share-links")
+def revoke_all_audit_share_links(
+    audit_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "owner", "sales", "reviewer")),
+):
     audit = db.get(WebsiteAudit, audit_id)
     if not audit:
         raise NotFoundError("WebsiteAudit", str(audit_id))
+    revoked = revoke_audit_share_links(db, audit_id=audit.id)
+    db.add(AuditLog(
+        actor_email=user.email,
+        action="audit.share_links_revoked",
+        resource_type="website_audit",
+        resource_id=str(audit.id),
+        details={"revoked_count": revoked},
+    ))
+    db.commit()
+    return success_response({"audit_id": str(audit.id), "revoked_count": revoked})
+
+
+@router.get("/public/audits/{token}")
+def get_public_shared_audit(token: str, response: Response, db: Session = Depends(get_db)):
+    """Read-only public audit report resolved via short hashed opaque token; never leaks IDs, PII, or expiry oracles."""
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    response.headers["Referrer-Policy"] = "no-referrer"
+
+    audit_id = resolve_audit_share_token(db, token, record_view=True)
+    audit = db.get(WebsiteAudit, audit_id)
+    if not audit:
+        raise NotFoundError("AuditReport", "unavailable")
     lead = db.get(Lead, audit.lead_id)
 
     # Record view event and throttle Activity timeline entry to avoid reload spam (1 per 15 min)

@@ -90,7 +90,7 @@ def test_audit_share_link_view_tracking_and_bulk_approvals():
         assert pub.json()["data"]["overall_score"] == 74.5
 
         bad = client.get(f"/api/v1/public/audits/{token}tampered")
-        assert bad.status_code == 401
+        assert bad.status_code == 404
 
         detail = client.get(f"/api/v1/audits/{audit_id}", headers=headers)
         assert detail.status_code == 200

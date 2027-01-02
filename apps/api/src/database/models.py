@@ -274,6 +274,23 @@ class WebsiteAudit(Base, TimestampMixin):
     findings: Mapped[list["AuditFinding"]] = relationship(back_populates="audit", cascade="all, delete-orphan")
 
 
+class AuditShareLink(Base):
+    """Short, opaque, revocable, expiring public share link for a WebsiteAudit (only SHA-256 hash stored)."""
+
+    __tablename__ = "audit_share_links"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    audit_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("website_audits.id", ondelete="CASCADE"), nullable=False, index=True)
+    slug: Mapped[str] = mapped_column(String(48), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    view_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_viewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[str] = mapped_column(String(255), default="system", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
 class AuditFinding(Base, TimestampMixin):
     __tablename__ = "audit_findings"
 

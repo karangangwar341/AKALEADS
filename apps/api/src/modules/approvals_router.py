@@ -414,7 +414,13 @@ def redraft_approval(
     ).first()
     recipient_name = (primary_contact.full_name if primary_contact else "") or ""
     audit_report_url = (
-        build_audit_share_url(latest_audit.id, ttl_days=60)
+        build_audit_share_url(
+            latest_audit.id,
+            db=db,
+            business_name=lead.business_name,
+            ttl_days=60,
+            created_by=user.email,
+        )
         if latest_audit and latest_audit.status == "completed"
         else ""
     )

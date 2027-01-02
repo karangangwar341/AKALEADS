@@ -81,6 +81,8 @@ async def add_request_id(request: Request, call_next):
         limit, bucket = 8, "login"
     elif path.endswith("/public/inquiries"):
         limit, bucket = 15, "intake"
+    elif "/public/audits/" in path:
+        limit, bucket = 20, "public_audit"
     elif path.endswith("/public/track"):
         limit, bucket = 120, "track"
     else:
@@ -95,7 +97,13 @@ async def add_request_id(request: Request, call_next):
     response.headers["X-Request-ID"] = req_id
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    if "/public/audits/" in path:
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Robots-Tag"] = "noindex, nofollow"
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Pragma"] = "no-cache"
+    else:
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     if settings.is_production:
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
