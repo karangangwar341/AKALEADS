@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { CheckCheck, Eye } from "lucide-react";
 import { apiFetch, apiFetchWithMeta, formatLabel, type PaginationMeta } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui/status-badge";
 import { Banner, ErrorState, type BannerMessage } from "@/components/ui/feedback";
@@ -198,7 +199,20 @@ export default function InboxPage() {
             >
               <div className="text-sm font-medium text-slate-900 truncate">{c.business_name}</div>
               <div className="text-xs text-slate-500 truncate mt-0.5">{c.subject}</div>
-              <div className="flex items-center gap-1.5 mt-1.5">
+              <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                {c.report_opened && (
+                  <span
+                    title={c.report_viewed_at ? `Audit opened ${c.report_view_count || 1}x · last ${new Date(c.report_viewed_at).toLocaleString()}` : "Audit report opened"}
+                    className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium border ${
+                      c.viewed_no_reply
+                        ? "bg-amber-50 text-amber-700 border-amber-200"
+                        : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                    }`}
+                  >
+                    {c.viewed_no_reply ? <Eye className="h-2.5 w-2.5" aria-hidden="true" /> : <CheckCheck className="h-2.5 w-2.5" aria-hidden="true" />}
+                    {c.viewed_no_reply ? "Opened · No reply" : "Read · Replied"}
+                  </span>
+                )}
                 {c.last_reply_category && <StatusBadge value={c.last_reply_category} />}
                 {c.suppressed && <StatusBadge value="suppressed" />}
               </div>
@@ -239,7 +253,17 @@ export default function InboxPage() {
                   >
                     <div className="flex items-center justify-between text-[11px] text-slate-500 mb-1">
                       <span className="font-medium uppercase">{m.direction} · {m.sender}</span>
-                      <StatusBadge value={m.classification || m.status} />
+                      <div className="flex items-center gap-1.5">
+                        {m.direction === "outbound" && m.report_opened && (
+                          <span
+                            title={m.report_opened_at ? `Audit report opened ${new Date(m.report_opened_at).toLocaleString()}` : "Audit report opened"}
+                            className="inline-flex items-center gap-0.5 text-[10px] font-medium text-emerald-700"
+                          >
+                            <CheckCheck className="h-3 w-3" aria-hidden="true" /> Read
+                          </span>
+                        )}
+                        <StatusBadge value={m.classification || m.status} />
+                      </div>
                     </div>
                     <p className="text-slate-800 whitespace-pre-wrap">{m.body}</p>
                   </div>
@@ -291,6 +315,27 @@ export default function InboxPage() {
                   </span>
                 </div>
               </div>
+              {active.report_opened && (
+                <div
+                  className={`rounded border p-3 text-xs space-y-1 ${
+                    active.viewed_no_reply
+                      ? "bg-amber-50/70 border-amber-200 text-amber-900"
+                      : "bg-emerald-50/70 border-emerald-200 text-emerald-900"
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    {active.viewed_no_reply ? <Eye className="h-3.5 w-3.5" aria-hidden="true" /> : <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />}
+                    <span>Audit Report Read Receipt</span>
+                  </div>
+                  <div>Opened <strong className="tabular-nums">{active.report_view_count || 1}x</strong></div>
+                  {active.report_viewed_at && (
+                    <div className="opacity-80">Last viewed: {new Date(active.report_viewed_at).toLocaleString()}</div>
+                  )}
+                  <div className="font-medium pt-0.5">
+                    {active.viewed_no_reply ? "No reply yet (viewed & ignored)" : "Prospect replied"}
+                  </div>
+                </div>
+              )}
               {active.last_reply_category && (
                 <div className="rounded bg-slate-50 border border-slate-200 p-3 text-xs space-y-1">
                   <div className="text-slate-500">AI Classification</div>

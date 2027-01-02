@@ -16,7 +16,7 @@ from ai.services.scoring import calculate_opportunity_score
 from config import get_settings
 from core.exceptions import AppError, NotFoundError, UnauthorizedError
 from core.responses import success_response
-from database.models import Activity, AnalyticsEvent, AuditFinding, AuditLog, Campaign, CampaignLead, Lead, LeadSource, ProviderUsage, SuppressionEntry, User, WebsiteAudit
+from database.models import Activity, AnalyticsEvent, AuditFinding, AuditLog, Campaign, CampaignLead, Conversation, EmailEvent, Lead, LeadSource, Message, ProviderUsage, SuppressionEntry, User, WebsiteAudit
 from database.session import get_db
 from dependencies import get_current_user, require_roles
 from integrations.crawling.auditor import run_website_audit
@@ -284,6 +284,23 @@ def get_public_shared_audit(token: str, response: Response, db: Session = Depend
             summary=f"Shared audit report for {audit.target_url} was opened (buyer intent signal).",
             actor_name="Shared Report",
         ))
+        # Record a read-receipt event on outbound messages for this lead so Inbox & Approvals mark them as opened/read
+        outbound_msgs = db.scalars(
+            select(Message)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                Conversation.lead_id == audit.lead_id,
+                Message.direction == "outbound",
+                Message.status.in_(["sent", "delivered", "read"]),
+            )
+        ).all()
+        for om in outbound_msgs:
+            db.add(EmailEvent(
+                message_id=om.id,
+                event_type="report_opened",
+                provider="share_link",
+                payload={"audit_id": str(audit.id), "viewed_at": now.isoformat()},
+            ))
     db.commit()
 
     meta = audit.page_metadata or {}

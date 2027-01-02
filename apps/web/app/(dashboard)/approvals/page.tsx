@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ExternalLink, MessageCircle, Send, Sparkles, X } from "lucide-react";
+import { Check, CheckCheck, ExternalLink, Eye, MessageCircle, Send, Sparkles, X } from "lucide-react";
 import { apiFetch, apiFetchWithMeta, formatLabel } from "@/lib/api";
 import { buildDefaultWhatsAppIntro, buildWhatsAppUrl } from "@/lib/whatsapp";
 import { EMAIL_TEMPLATE_PRESETS, applyTemplate } from "@/lib/templates";
@@ -435,6 +435,21 @@ export default function ApprovalsPage() {
                   {a.channel === "whatsapp" ? `WhatsApp · ${a.phone || a.recipient_email.replace(/^whatsapp:/i, "")}` : a.recipient_email}
                   {a.has_website === false && " · No website"}
                 </div>
+                {a.report_opened && (
+                  <div className="mt-1 flex items-center gap-1">
+                    <span
+                      title={a.report_viewed_at ? `Audit opened ${a.report_view_count || 1}x · last ${new Date(a.report_viewed_at).toLocaleString()}` : "Audit report opened"}
+                      className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium border ${
+                        a.viewed_no_reply
+                          ? "bg-amber-50 text-amber-700 border-amber-200"
+                          : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                      }`}
+                    >
+                      {a.viewed_no_reply ? <Eye className="h-2.5 w-2.5" aria-hidden="true" /> : <CheckCheck className="h-2.5 w-2.5" aria-hidden="true" />}
+                      {a.viewed_no_reply ? `Read (${a.report_view_count || 1}x) · No reply` : `Read (${a.report_view_count || 1}x) · Replied`}
+                    </span>
+                  </div>
+                )}
               </button>
             </div>
           ))}
@@ -494,6 +509,20 @@ export default function ApprovalsPage() {
                   {selected.matched_offering && (
                     <span className="rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-700 px-2 py-0.5 font-semibold text-[11px]">
                       Pitch: {selected.matched_offering}
+                    </span>
+                  )}
+                  {selected.report_opened && (
+                    <span
+                      className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-semibold text-[11px] ${
+                        selected.viewed_no_reply
+                          ? "bg-amber-50 text-amber-700 border-amber-200"
+                          : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                      }`}
+                    >
+                      <Eye className="h-3 w-3" aria-hidden="true" />
+                      {selected.viewed_no_reply
+                        ? `Report opened ${selected.report_view_count || 1}x · No reply yet`
+                        : `Report opened ${selected.report_view_count || 1}x · Replied`}
                     </span>
                   )}
                 </div>

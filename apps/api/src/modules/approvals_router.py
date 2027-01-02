@@ -56,8 +56,13 @@ class BulkApprovalRequest(BaseModel):
     note: str = ""
 
 
-def _serialize_approval(a: Approval, db: Session) -> dict:
+def _serialize_approval(a: Approval, db: Session, read_map: dict | None = None) -> dict:
+    from core.read_receipts import load_report_read_status_map
+
     lead = db.get(Lead, a.lead_id)
+    if read_map is None:
+        read_map = load_report_read_status_map(db, {a.lead_id})
+    rr = read_map.get(a.lead_id) or {}
     latest_audit = db.scalars(
         select(WebsiteAudit).where(WebsiteAudit.lead_id == a.lead_id).order_by(WebsiteAudit.created_at.desc())
     ).first()
@@ -107,6 +112,11 @@ def _serialize_approval(a: Approval, db: Session) -> dict:
         "review_note": a.review_note,
         "reviewed_at": a.reviewed_at.isoformat() if a.reviewed_at else None,
         "created_at": a.created_at.isoformat() if a.created_at else None,
+        "report_opened": bool(rr.get("report_opened")),
+        "report_view_count": int(rr.get("report_view_count") or 0),
+        "report_viewed_at": rr.get("report_viewed_at"),
+        "has_replied": bool(rr.get("has_replied")),
+        "viewed_no_reply": bool(rr.get("viewed_no_reply")),
         "events": [
             {
                 "id": str(e.id), "action": e.action, "actor_email": e.actor_email,
@@ -154,7 +164,10 @@ def list_approvals(
         since=since,
         until=until,
     )
-    return success_response([_serialize_approval(a, db) for a in items], meta=meta)
+    from core.read_receipts import load_report_read_status_map
+
+    read_map = load_report_read_status_map(db, {a.lead_id for a in items})
+    return success_response([_serialize_approval(a, db, read_map=read_map) for a in items], meta=meta)
 
 
 @router.get("/approvals/{approval_id}")

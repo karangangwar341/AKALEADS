@@ -66,8 +66,13 @@ class WebhookEmailPayload(BaseModel):
     conversation_id: UUID | None = None
 
 
-def _serialize_conversation(c: Conversation, db: Session, include_messages: bool = False) -> dict:
+def _serialize_conversation(c: Conversation, db: Session, include_messages: bool = False, read_map: dict | None = None) -> dict:
+    from core.read_receipts import load_message_report_opened_map, load_report_read_status_map
+
     lead = db.get(Lead, c.lead_id)
+    if read_map is None:
+        read_map = load_report_read_status_map(db, {c.lead_id})
+    rr = read_map.get(c.lead_id) or {}
     suppressed = bool(lead and lead.email and is_recipient_suppressed(db, lead.email))
     data = {
         "id": str(c.id),
@@ -85,9 +90,15 @@ def _serialize_conversation(c: Conversation, db: Session, include_messages: bool
         "suggested_reply": c.suggested_reply,
         "requires_human_review": c.requires_human_review,
         "last_message_at": c.last_message_at.isoformat() if c.last_message_at else None,
+        "report_opened": bool(rr.get("report_opened")),
+        "report_view_count": int(rr.get("report_view_count") or 0),
+        "report_viewed_at": rr.get("report_viewed_at"),
+        "has_replied": bool(rr.get("has_replied")),
+        "viewed_no_reply": bool(rr.get("viewed_no_reply")),
     }
     if include_messages:
         msgs = db.scalars(select(Message).where(Message.conversation_id == c.id).order_by(Message.created_at.asc())).all()
+        opened_map = load_message_report_opened_map(db, [m.id for m in msgs if m.direction == "outbound"])
         data["messages"] = [
             {
                 "id": str(m.id),
@@ -97,6 +108,13 @@ def _serialize_conversation(c: Conversation, db: Session, include_messages: bool
                 "subject": m.subject,
                 "body": m.body,
                 "status": m.status,
+                "read_status": (
+                    "read"
+                    if m.direction == "outbound" and (m.id in opened_map or bool(rr.get("report_opened")))
+                    else "unread"
+                ),
+                "report_opened": m.direction == "outbound" and (m.id in opened_map or bool(rr.get("report_opened"))),
+                "report_opened_at": opened_map.get(m.id) or (rr.get("report_viewed_at") if m.direction == "outbound" else None),
                 "content_hash": m.content_hash,
                 "classification": m.classification,
                 "classification_confidence": m.classification_confidence,
@@ -159,7 +177,10 @@ def list_conversations(
         since=since,
         until=until,
     )
-    return success_response([_serialize_conversation(c, db, include_messages=False) for c in convs], meta=meta)
+    from core.read_receipts import load_report_read_status_map
+
+    read_map = load_report_read_status_map(db, {c.lead_id for c in convs})
+    return success_response([_serialize_conversation(c, db, include_messages=False, read_map=read_map) for c in convs], meta=meta)
 
 
 @router.get("/conversations/{conversation_id}")
