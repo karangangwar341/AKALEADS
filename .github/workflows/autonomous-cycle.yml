@@ -40,6 +40,7 @@ jobs:
           AI_ENABLE_LLM_OUTREACH: "true"
           AI_ENABLE_LLM_REPLY_FALLBACK: "true"
           CRAWL_USE_BROWSER_FALLBACK: "true"
+          CRAWL_MAX_PAGES: "12"
           SEARCH_ENABLE_DDGS: "true"
           APIFY_GOOGLE_MAPS_ACTOR: compass/crawler-google-places
           EMAIL_PROVIDER: resend

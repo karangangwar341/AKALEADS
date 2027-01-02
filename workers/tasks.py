@@ -187,10 +187,12 @@ def process_active_campaigns_task(self=None):
     return {"campaigns_checked": len(summaries), "summaries": summaries}
 
 
-def _build_campaign_discovery_prompt(camp) -> tuple[str, str, str]:
-    city = (camp.target_cities or ["Lucknow"])[0]
+def _build_campaign_discovery_prompt(camp, *, rotation_index: int = 0) -> tuple[str, str, str]:
+    cities = list(camp.target_cities or ["Lucknow"])
+    city = cities[rotation_index % len(cities)]
     industry_raw = (camp.target_industry or "general").strip().lower().replace("_", " ")
-    spec = (camp.specialties or [industry_raw or "general"])[0]
+    specs = list(camp.specialties or [industry_raw or "general"])
+    spec = specs[rotation_index % len(specs)]
     spec_label = spec.replace("_", " ").strip()
     if spec_label == "pharmacy":
         target_phrase = "pharmacies and medical stores"
@@ -208,6 +210,7 @@ def discover_for_campaign(db, campaign_id: UUID, *, max_discovery: int = 6) -> d
     """
     Run multi-provider LangGraph Discovery for a specific campaign, deduplicate,
     score, and attach both newly created and matching existing leads to CampaignLead.
+    Rotates across target_cities and specialties using prior DiscoveryJob count.
     """
     from sqlalchemy import func, select
     from ai.graphs.discovery_graph import run_discovery_orchestrator
@@ -219,7 +222,8 @@ def discover_for_campaign(db, campaign_id: UUID, *, max_discovery: int = 6) -> d
     if not camp:
         return {"campaign_id": str(campaign_id), "status": "not_found", "discovered_added": 0, "assigned_to_campaign": 0, "raw_count": 0}
 
-    prompt, city, spec = _build_campaign_discovery_prompt(camp)
+    prior_jobs = int(db.scalar(select(func.count(DiscoveryJob.id)).where(DiscoveryJob.campaign_id == camp.id)) or 0)
+    prompt, city, spec = _build_campaign_discovery_prompt(camp, rotation_index=prior_jobs)
     disc = run_discovery_orchestrator(
         prompt,
         requested_provider="auto",
@@ -319,28 +323,71 @@ def discover_for_campaign(db, campaign_id: UUID, *, max_discovery: int = 6) -> d
     }
 
 
-def run_autonomous_growth_cycle(db, *, max_discovery_per_campaign: int = 6) -> dict:
+def run_autonomous_growth_cycle(db, *, max_discovery_per_campaign: int = 10) -> dict:
     """
     Self-running Explee-style growth cycle orchestrated by LangGraph:
     For each active campaign:
-      1) If assigned pool is below daily_limit, run multi-provider LangGraph Discovery
-         (Exa + Apify + Google Places + Overpass + ddgs fallback).
-      2) Deduplicate, score, and auto-assign newly discovered or matching leads to the campaign.
-      3) Run checkpointed LangGraph prospect_intelligence_pipeline (Crawl4AI + ddgs + OpenAI)
-         up to campaign.daily_limit, pausing at interrupt() in the Approval Center (never auto-sends).
+      1) Count unprocessed eligible leads (NOT already queued/approved/sent/rejected)
+         and today's remaining daily_limit quota.
+      2) When remaining_quota > 0 and unprocessed pool < remaining_quota (and under
+         qualification_criteria.max_total_leads, default 200), run multi-provider LangGraph
+         Discovery rotating across target_cities & specialties.
+      3) Run checkpointed LangGraph prospect_intelligence_pipeline up to campaign.daily_limit,
+         pausing at interrupt() in the Approval Center (never auto-sends).
     """
     from sqlalchemy import func, select
-    from database.models import Campaign, CampaignLead
+    from database.models import AgentRun, Approval, Campaign, CampaignLead, Lead
 
     active_campaigns = db.scalars(select(Campaign).where(Campaign.status == "active")).all()
     cycle_summaries: list[dict] = []
+    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    excluded_statuses = {"suppressed", "duplicate", "invalid", "archived", "won", "lost", "rejected"}
 
     for camp in active_campaigns:
-        existing_count = db.scalar(
-            select(func.count(CampaignLead.id)).where(CampaignLead.campaign_id == camp.id)
-        ) or 0
+        total_assigned = int(
+            db.scalar(select(func.count(CampaignLead.id)).where(CampaignLead.campaign_id == camp.id)) or 0
+        )
+        max_total_leads = int((camp.qualification_criteria or {}).get("max_total_leads") or 200)
+        runs_today = int(
+            db.scalar(
+                select(func.count(AgentRun.id)).where(
+                    AgentRun.campaign_id == camp.id,
+                    AgentRun.created_at >= today_start,
+                )
+            ) or 0
+        )
+        remaining_quota = max(0, int(camp.daily_limit) - runs_today)
+
+        # Count only leads that still need processing (no active/past approval or in-flight run)
+        unprocessed_count = 0
+        for cl in db.scalars(select(CampaignLead).where(CampaignLead.campaign_id == camp.id)).all():
+            lead = db.get(Lead, cl.lead_id)
+            if not lead or lead.status in excluded_statuses:
+                continue
+            has_appr = db.scalar(
+                select(Approval.id).where(
+                    Approval.lead_id == lead.id,
+                    Approval.campaign_id == camp.id,
+                    Approval.status.in_(["pending", "approved", "sent", "rejected"]),
+                )
+            )
+            if has_appr:
+                continue
+            has_run = db.scalar(
+                select(AgentRun.id).where(
+                    AgentRun.lead_id == lead.id,
+                    AgentRun.campaign_id == camp.id,
+                    AgentRun.status.in_(["running", "waiting_approval"]),
+                )
+            )
+            if has_run:
+                continue
+            unprocessed_count += 1
+
         discovered_added = 0
-        if existing_count < int(camp.daily_limit):
+        discovery_ran = False
+        if remaining_quota > 0 and unprocessed_count < remaining_quota and total_assigned < max_total_leads:
+            discovery_ran = True
             disc_summary = discover_for_campaign(db, camp.id, max_discovery=max_discovery_per_campaign)
             discovered_added = disc_summary["discovered_added"]
 
@@ -348,6 +395,9 @@ def run_autonomous_growth_cycle(db, *, max_discovery_per_campaign: int = 6) -> d
         cycle_summaries.append({
             "campaign_id": str(camp.id),
             "name": camp.name,
+            "total_assigned": total_assigned + discovered_added,
+            "unprocessed_before": unprocessed_count,
+            "discovery_ran": discovery_ran,
             "discovered_added": discovered_added,
             "pipeline_processed": batch_res["processed"],
             "status": batch_res["status"],
