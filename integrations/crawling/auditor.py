@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -119,6 +120,25 @@ HIGH_VALUE_KEYWORDS = (
     "menu",
     "product",
     "pricing",
+    "price",
+    "mrp",
+    "fee",
+    "catalog",
+    "catalogue",
+    "medicine",
+    "pharmacist",
+    "pharmacy",
+    "drug",
+    "license",
+    "licence",
+    "disclosure",
+    "mandatory",
+    "compliance",
+    "certificate",
+    "accredit",
+    "policy",
+    "gst",
+    "rera",
     "appointment",
     "book",
     "enquir",
@@ -234,13 +254,64 @@ def _normalize_internal_url(base_url: str, href: str) -> str | None:
     return full.rstrip("/") if parsed.path in {"", "/"} else full
 
 
-def select_priority_internal_links(base_url: str, html: str, max_extra: int = 3) -> list[str]:
-    """Select high-value same-domain internal links (services, booking, contact, doctors)."""
+async def _fetch_sitemap_links(
+    client: httpx.AsyncClient,
+    base_url: str,
+    max_bytes: int = 500_000,
+    max_urls: int = 120,
+) -> list[str]:
+    """Fetch same-domain priority URLs from /sitemap.xml (SSRF-safe, skips assets/blog archives)."""
+    parsed = urlparse(base_url)
+    base_host = (parsed.hostname or "").lower()
+    if not base_host:
+        return []
+    sitemap_url = f"{parsed.scheme}://{parsed.netloc}/sitemap.xml"
+    try:
+        safe_sm = validate_safe_url(sitemap_url)
+        resp = await client.get(safe_sm, follow_redirects=False, timeout=6.0)
+        if resp.status_code != 200 or not resp.content:
+            return []
+        raw = resp.content[:max_bytes].decode("utf-8", errors="ignore")
+        locs = re.findall(r"<loc>\s*(https?://[^<\s]+)\s*</loc>", raw, flags=re.IGNORECASE)
+        urls: list[str] = []
+        seen: set[str] = set()
+        for loc in locs:
+            norm = _normalize_internal_url(base_url, loc)
+            if not norm or norm in seen:
+                continue
+            if (urlparse(norm).hostname or "").lower() != base_host:
+                continue
+            low = norm.lower()
+            if any(skip in low for skip in ("/blog/", "/news/", "/tag/", "/author/", "/wp-content/", "/category/", "sitemap")):
+                continue
+            seen.add(norm)
+            urls.append(norm)
+            if len(urls) >= max_urls:
+                break
+        return urls
+    except Exception:
+        return []
+
+
+def select_priority_internal_links(
+    base_url: str,
+    html: str,
+    max_extra: int = 11,
+    *,
+    sitemap_urls: list[str] | None = None,
+    extra_keywords: list[str] | None = None,
+) -> list[str]:
+    """Select high-value same-domain internal links from homepage anchors + sitemap.xml, prioritized by campaign keywords."""
     if max_extra <= 0:
         return []
     soup = BeautifulSoup(html, "html.parser")
     base_host = (urlparse(base_url).hostname or "").lower()
     base_norm = base_url.rstrip("/")
+    extra_kw_set = {k.lower() for k in (extra_keywords or []) if len(k) >= 3}
+    kw_pool = tuple(dict.fromkeys(list(HIGH_VALUE_KEYWORDS) + list(extra_kw_set)))
+
+    def _score_hay(hay: str) -> int:
+        return sum((4 if kw in extra_kw_set else 2) for kw in kw_pool if kw in hay)
 
     scored: dict[str, int] = {}
     for a in soup.find_all("a", href=True):
@@ -252,10 +323,16 @@ def select_priority_internal_links(base_url: str, html: str, max_extra: int = 3)
         if candidate.rstrip("/") == base_norm:
             continue
         text = a.get_text(" ", strip=True).lower()
-        hay = f"{candidate.lower()} {text}"
-        score = sum(2 for kw in HIGH_VALUE_KEYWORDS if kw in hay)
+        score = _score_hay(f"{candidate.lower()} {text}")
         if score > scored.get(candidate, -1):
             scored[candidate] = score
+
+    for sm_url in sitemap_urls or []:
+        if sm_url.rstrip("/") == base_norm:
+            continue
+        score = _score_hay(sm_url.lower())
+        if score > scored.get(sm_url, -1):
+            scored[sm_url] = score
 
     ranked = sorted(scored.items(), key=lambda item: (-item[1], len(item[0])))
     return [url for url, _ in ranked[:max_extra]]
@@ -848,11 +925,118 @@ def pick_recommended_service(
     return "Conversion Rate & Performance Refinement"
 
 
+def run_no_website_online_presence_audit(
+    *,
+    lead_context: dict[str, Any],
+    campaign_context: dict[str, Any] | None = None,
+) -> WebsiteAuditResult:
+    """
+    Create a factual Online Presence audit for businesses with NO website yet.
+    Frames the missing website positively as a top launch opportunity for the campaign offering.
+    """
+    biz = str(lead_context.get("business_name") or "Business").strip()
+    city = str(lead_context.get("city") or "").strip()
+    specialty = str(lead_context.get("specialty") or "").strip()
+    campaign_offering = str((campaign_context or {}).get("service_offering") or "").strip()
+    campaign_name = str((campaign_context or {}).get("name") or "").strip()
+    checklist = build_campaign_checklist(campaign_context)
+
+    checks_out = [
+        {
+            "key": spec["key"],
+            "label": spec["label"],
+            "status": "missing",
+            "severity": spec["severity"],
+            "category": "campaign_fit",
+            "evidence": "No website listed yet — launching a dedicated site enables this directly.",
+            "matched_terms": [],
+            "recommendation": spec["recommendation"],
+        }
+        for spec in checklist
+    ]
+
+    findings: list[AuditFindingData] = [
+        AuditFindingData(
+            category="campaign_fit",
+            severity="high",
+            title="No dedicated business website listed yet (high-growth opportunity)",
+            description=(
+                f"{biz} does not currently have a public website listed, meaning local customers searching online "
+                "cannot browse offerings, timings, pricing, or transparency details directly."
+            ),
+            page_url=f"no-website:{biz}",
+            evidence={"observed": "No website URL on record for this business", "source": "online presence audit"},
+            confidence=0.95,
+        )
+    ]
+
+    presence_meta, pres_dicts = run_online_presence_audit(
+        business_name=biz,
+        city=city,
+        specialty=specialty,
+        website_url="",
+        website_html="",
+        business_email=str(lead_context.get("email") or ""),
+        lead_sources=lead_context.get("lead_sources") or [],
+        enable_web_search=bool(lead_context.get("enable_web_search", True)),
+        enable_dns_check=False,
+    )
+    for fd in pres_dicts:
+        findings.append(
+            AuditFindingData(
+                category=fd["category"],
+                severity=fd["severity"],
+                title=fd["title"],
+                description=fd["description"],
+                page_url=fd["page_url"],
+                evidence=fd["evidence"],
+                fact_type=fd["fact_type"],
+                confidence=fd["confidence"],
+            )
+        )
+
+    cat_scores: dict[str, float] = {"technical": 0.0, "seo": 0.0, "conversion": 0.0, "content": 0.0}
+    if checks_out:
+        cat_scores["campaign_fit"] = 0.0
+    if presence_meta.get("score") is not None:
+        cat_scores["online_presence"] = float(presence_meta["score"])
+
+    recommended = campaign_offering or "New Website Design & Launch"
+    overall = compute_weighted_overall_score(cat_scores)
+    return WebsiteAuditResult(
+        target_url=f"no-website://{re.sub(r'[^a-z0-9]+', '-', biz.lower()).strip('-') or 'business'}",
+        final_url="",
+        status="completed",
+        http_status=None,
+        has_ssl=False,
+        overall_score=overall,
+        category_scores=cat_scores,
+        page_metadata={
+            "is_no_website": True,
+            "campaign_name": campaign_name,
+            "campaign_offering": campaign_offering,
+            "campaign_checks": checks_out,
+            "campaign_fit_score": 0.0 if checks_out else None,
+            "online_presence": presence_meta,
+            "crawled_pages": [],
+            "crawler_engine": "online_presence_only",
+        },
+        pages_crawled=0,
+        recommended_service=recommended,
+        summary=(
+            f"Online presence audit for {biz} ({city}): no dedicated website listed yet (high-opportunity launch lead). "
+            + (f"Online presence score: {presence_meta.get('score')}/100. " if presence_meta.get("score") is not None else "")
+            + f"Recommended offering: {recommended}."
+        ),
+        findings=findings,
+    )
+
+
 async def run_website_audit(
     raw_url: str,
     timeout_seconds: int = 12,
     max_bytes: int = 2_000_000,
-    max_pages: int = 4,
+    max_pages: int = 12,
     pagespeed_api_key: str = "",
     use_browser_fallback: bool = True,
     force_browser: bool = False,
@@ -1027,18 +1211,36 @@ async def run_website_audit(
                 home_result.page_metadata["crawler_engine"] = crawler_engine
                 return home_result
 
-            extra_links = (
-                []
-                if home_result.page_metadata.get("is_placeholder")
-                else select_priority_internal_links(final_url, html, max_extra=max(0, max_pages - 1))
-            )
+            extra_links: list[str] = []
+            if not home_result.page_metadata.get("is_placeholder") and max_pages > 1:
+                sitemap_urls = await _fetch_sitemap_links(client, final_url, max_bytes=min(500_000, max_bytes))
+                camp_kws: list[str] = []
+                for spec in checklist:
+                    camp_kws.extend(spec.get("keywords") or [])
+                extra_links = select_priority_internal_links(
+                    final_url,
+                    html,
+                    max_extra=max(0, max_pages - 1),
+                    sitemap_urls=sitemap_urls,
+                    extra_keywords=camp_kws,
+                )
             seen_findings = {(f.category, f.title) for f in home_result.findings}
             all_emails: set[str] = set(home_result.page_metadata.get("extracted_emails") or [])
             subpage_scores: dict[str, list[float]] = {k: [v] for k, v in home_result.category_scores.items()}
 
-            for link in extra_links:
+            # Crawl priority subpages concurrently (bounded to 3 to stay polite and fast)
+            sub_sem = asyncio.Semaphore(3)
+
+            async def _crawl_sub(link_url: str):
+                async with sub_sem:
+                    return await _fetch_html_safe(client, link_url, max_bytes)
+
+            sub_results = await asyncio.gather(*(_crawl_sub(lnk) for lnk in extra_links), return_exceptions=True)
+            for sub_item in sub_results:
+                if isinstance(sub_item, Exception):
+                    continue
+                sub_final, sub_status, sub_html = sub_item
                 try:
-                    sub_final, sub_status, sub_html = await _fetch_html_safe(client, link, max_bytes)
                     sub_res = analyze_html_document(sub_final, sub_html, sub_status, sub_final.startswith("https://"), is_subpage=True)
                     if sub_res.status == "blocked":
                         crawled_pages.append({"url": sub_final, "http_status": sub_status, "score": None, "status": "blocked"})

@@ -79,17 +79,28 @@ def run_campaign_batch(
 
     assigned = db.scalars(select(CampaignLead).where(CampaignLead.campaign_id == camp.id)).all()
     excluded_statuses = {"suppressed", "duplicate", "invalid", "archived", "won", "lost"}
+    criteria = camp.qualification_criteria or {}
+    website_filter = str(criteria.get("website_filter") or "any").lower().strip()
+
+    # Prioritize no-website leads first when campaign sets website_filter='prefer_no_website' or 'no_website_only'
+    candidates: list[Lead] = []
+    for cl in assigned:
+        lead = db.get(Lead, cl.lead_id)
+        if not lead or lead.status in excluded_statuses:
+            continue
+        has_web = bool((lead.website_url or "").strip())
+        if website_filter == "no_website_only" and has_web:
+            continue
+        candidates.append(lead)
+    if website_filter in {"prefer_no_website", "no_website_only"}:
+        candidates.sort(key=lambda l: (0 if not (l.website_url or "").strip() else 1, -(float(l.opportunity_score or 0.0))))
 
     processed = 0
     skipped = 0
     results: list[dict] = []
-    for cl in assigned:
+    for lead in candidates:
         if processed >= effective_limit:
             break
-        lead = db.get(Lead, cl.lead_id)
-        if not lead or lead.status in excluded_statuses:
-            skipped += 1
-            continue
         existing_approval = db.scalar(
             select(Approval.id).where(
                 Approval.lead_id == lead.id,

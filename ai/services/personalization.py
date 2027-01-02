@@ -303,3 +303,77 @@ def generate_outreach_draft(
         "matched_offering_name": off_name,
         "match_reason": (matched_offering or {}).get("match_reason", "campaign service offering"),
     }
+
+
+def normalize_whatsapp_digits(phone: str) -> str:
+    """Normalize a phone number into digits suitable for wa.me links (defaults 10-digit Indian numbers to 91)."""
+    digits = re.sub(r"\D", "", phone or "")
+    if len(digits) == 10 and digits[0] in "6789":
+        return f"91{digits}"
+    if len(digits) == 11 and digits.startswith("0") and digits[1] in "6789":
+        return f"91{digits[1:]}"
+    return digits if len(digits) >= 10 else ""
+
+
+def generate_whatsapp_proposal(
+    *,
+    business_name: str,
+    specialty: str,
+    city: str,
+    service_offering: str,
+    campaign_checks: list[dict[str, Any]] | None = None,
+    online_presence: dict[str, Any] | None = None,
+    has_website: bool = False,
+    company_name: str = "AKA Innovations",
+    company_url: str = "https://www.akainnovations.com",
+    audit_report_url: str = "",
+) -> dict[str, Any]:
+    """
+    Concise, plain-text WhatsApp proposal (70-120 words) designed for direct outreach when a business
+    has NO email (or NO website yet). Frames missing website positively as a growth opportunity.
+    """
+    clean_biz = _clean_business_label(business_name)
+    city_label = city.strip() or "your city"
+    missing_labels = [str(c.get("label") or "").strip() for c in (campaign_checks or []) if c.get("status") != "found" and c.get("label")]
+    feature_bullets = missing_labels[:3] if missing_labels else [
+        "Mobile-first website with your services, timings & location",
+        "Direct WhatsApp enquiry & customer trust signals",
+        "Search visibility on Google for local customers",
+    ]
+    if not has_website:
+        opener = (
+            f"Hi Team {clean_biz}, this is {company_name}. "
+            f"We noticed you're growing in {city_label} and don't have a dedicated website listed yet — "
+            f"which is a great opportunity to capture more local customers online."
+        )
+    else:
+        opener = (
+            f"Hi Team {clean_biz}, this is {company_name}. "
+            f"We reviewed your online presence in {city_label} and spotted a few quick ways to strengthen "
+            f"your digital visibility and customer trust."
+        )
+
+    bullets = "\n".join(f"- {item}" for item in feature_bullets)
+    report_line = f"\n\nQuick view-only report: {audit_report_url}" if audit_report_url else ""
+    url_line = f"\n{company_url}" if company_url else ""
+    body = (
+        f"{opener}\n\n"
+        f"We help businesses like yours launch {service_offering}:\n"
+        f"{bullets}"
+        f"{report_line}\n\n"
+        f"Reply YES if you'd like a quick preview & timeline — no obligation.\n\n"
+        f"{company_name}{url_line}\n"
+        f"(Reply STOP to opt out.)"
+    )
+    return {
+        "value_proposition": f"WhatsApp proposal for {service_offering} targeting {clean_biz}",
+        "personalization_points": [
+            "No dedicated website yet" if not has_website else "Online presence review",
+            *feature_bullets[:2],
+        ],
+        "email_subject": f"WhatsApp Proposal: {clean_biz}"[:150],
+        "email_body": body,
+        "matched_offering_name": service_offering,
+        "match_reason": "no-website WhatsApp-first outreach" if not has_website else "WhatsApp outreach",
+        "channel": "whatsapp",
+    }

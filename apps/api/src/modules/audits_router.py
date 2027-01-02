@@ -30,7 +30,7 @@ router = APIRouter(tags=["audits"])
 class RunAuditRequest(BaseModel):
     url: str | None = None
     campaign_id: UUID | None = None
-    max_pages: int = Field(default=4, ge=1, le=10)
+    max_pages: int = Field(default=12, ge=1, le=25)
     include_pagespeed: bool = True
     force_browser: bool = False
 
@@ -291,7 +291,7 @@ async def create_lead_audit(lead_id: UUID, payload: RunAuditRequest | None = Non
         raise AppError("MISSING_URL", "Lead does not have a website URL to audit", 400)
 
     settings = get_settings()
-    max_pages = payload.max_pages if payload else 4
+    max_pages = payload.max_pages if payload else settings.crawl_max_pages
     psi_key = settings.pagespeed_api_key if (not payload or payload.include_pagespeed) else ""
     camp = db.get(Campaign, payload.campaign_id) if (payload and payload.campaign_id) else None
     if not camp:

@@ -207,18 +207,21 @@ export default function ApprovalsPage() {
     else setSelectedIds(pendingItems.map((p) => p.id));
   };
 
+  const isWhatsAppChannel = selected?.channel === "whatsapp" || String(selected?.recipient_email || "").toLowerCase().startsWith("whatsapp:");
   const whatsappUrl = selected
-    ? buildWhatsAppUrl(
-        selected.phone,
-        buildDefaultWhatsAppIntro({
-          businessName: selected.business_name,
-          city: selected.city,
-          auditScore: selected.audit_score,
-          lcpMs: selected.lcp_ms,
-          isPlaceholder: Boolean(selected.is_placeholder),
-          recommendedService: selected.recommended_service,
-        })
-      )
+    ? (isWhatsAppChannel
+        ? buildWhatsAppUrl(selected.phone || String(selected.recipient_email || "").replace(/^whatsapp:/i, ""), body || selected.body || "")
+        : buildWhatsAppUrl(
+            selected.phone,
+            buildDefaultWhatsAppIntro({
+              businessName: selected.business_name,
+              city: selected.city,
+              auditScore: selected.audit_score,
+              lcpMs: selected.lcp_ms,
+              isPlaceholder: Boolean(selected.is_placeholder),
+              recommendedService: selected.recommended_service,
+            })
+          ))
     : null;
 
   const isDispatched =
@@ -322,9 +325,19 @@ export default function ApprovalsPage() {
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-medium text-slate-900 truncate">{a.business_name}</span>
-                  <StatusBadge value={a.status} />
+                  <div className="flex items-center gap-1 shrink-0">
+                    {a.channel === "whatsapp" && (
+                      <span className="rounded bg-emerald-50 text-emerald-700 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-semibold">
+                        WA
+                      </span>
+                    )}
+                    <StatusBadge value={a.status} />
+                  </div>
                 </div>
-                <div className="text-xs text-slate-500 truncate mt-0.5">{a.recipient_email}</div>
+                <div className="text-xs text-slate-500 truncate mt-0.5">
+                  {a.channel === "whatsapp" ? `WhatsApp · ${a.phone || a.recipient_email.replace(/^whatsapp:/i, "")}` : a.recipient_email}
+                  {a.has_website === false && " · No website"}
+                </div>
               </button>
             </div>
           ))}
@@ -338,7 +351,11 @@ export default function ApprovalsPage() {
               <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-slate-100">
                 <div>
                   <h2 className="text-base font-semibold text-slate-900">{selected.business_name}</h2>
-                  <p className="text-xs text-slate-500">{formatLabel(selected.specialty)} · {selected.city} · To: {selected.recipient_email}</p>
+                  <p className="text-xs text-slate-500">
+                    {formatLabel(selected.specialty)} · {selected.city} ·{" "}
+                    {isWhatsAppChannel ? `WhatsApp: ${selected.phone || selected.recipient_email.replace(/^whatsapp:/i, "")}` : `To: ${selected.recipient_email}`}
+                    {selected.has_website === false && " · No Website (High Opportunity)"}
+                  </p>
                 </div>
                 <div className="flex items-center gap-2">
                   {whatsappUrl && (
@@ -346,10 +363,10 @@ export default function ApprovalsPage() {
                       href={whatsappUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="btn-secondary text-xs py-1 px-2.5 text-emerald-600 border-emerald-500/30"
+                      className={isWhatsAppChannel ? "btn-primary text-xs py-1.5 px-3" : "btn-secondary text-xs py-1 px-2.5 text-emerald-600 border-emerald-500/30"}
                       title="Open manual pre-filled WhatsApp message"
                     >
-                      <MessageCircle className="h-3.5 w-3.5" /> WhatsApp
+                      <MessageCircle className="h-3.5 w-3.5" /> {isWhatsAppChannel ? "Open in WhatsApp" : "WhatsApp"}
                     </a>
                   )}
                   <StatusBadge value={selected.status} />

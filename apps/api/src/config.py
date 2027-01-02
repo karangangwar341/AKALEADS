@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     pagespeed_api_key: str = ""
     crawl_timeout_seconds: int = 12
     crawl_max_bytes: int = 2_000_000
+    crawl_max_pages: int = 12
     crawl_use_browser_fallback: bool = True
     crawl_browser_timeout_ms: int = 20000
 

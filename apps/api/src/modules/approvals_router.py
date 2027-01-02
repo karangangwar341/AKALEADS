@@ -69,9 +69,17 @@ def _serialize_approval(a: Approval, db: Session) -> dict:
         (ev.get("finding", "") for ev in (a.evidence_summary or []) if isinstance(ev, dict) and ev.get("category") == "matched_offering"),
         "",
     )
+    from urllib.parse import quote
+    from ai.services.personalization import normalize_whatsapp_digits
+    is_wa = (a.recipient_email or "").lower().startswith("whatsapp:") or (a.compliance_checks or {}).get("channel") == "whatsapp"
+    wa_digits = normalize_whatsapp_digits(a.recipient_email.split(":", 1)[-1] if is_wa and ":" in a.recipient_email else (lead.phone if lead else ""))
+    wa_url = f"https://wa.me/{wa_digits}?text={quote(a.body or '')}" if wa_digits else ""
     return {
         "id": str(a.id),
         "lead_id": str(a.lead_id),
+        "channel": "whatsapp" if is_wa else "email",
+        "whatsapp_url": wa_url,
+        "has_website": bool(lead and (lead.website_url or "").strip()) and not bool(meta.get("is_social_only")),
         "business_name": lead.business_name if lead else "Unknown",
         "specialty": lead.specialty if lead else "",
         "city": lead.city if lead else "",
@@ -188,36 +196,42 @@ def approve_message(
     ))
 
     # Create Conversation + approved Message bound to immutable content hash
-    conv = Conversation(
-        lead_id=appr.lead_id,
-        campaign_id=appr.campaign_id,
-        subject=final_subject,
-        status="open",
-        last_message_at=datetime.now(timezone.utc),
-    )
-    db.add(conv)
-    db.flush()
-    settings = get_settings()
-    msg = Message(
-        conversation_id=conv.id,
-        approval_id=appr.id,
-        direction=MessageDirection.OUTBOUND.value,
-        sender=settings.email_from_address,
-        recipient=appr.recipient_email,
-        subject=final_subject,
-        body=final_body,
-        content_hash=final_hash,
-        status=MessageStatus.APPROVED.value,
-    )
-    db.add(msg)
+    # SAFETY: WhatsApp proposals are NEVER routed into the Resend email queue!
+    is_wa = (appr.recipient_email or "").lower().startswith("whatsapp:") or (appr.compliance_checks or {}).get("channel") == "whatsapp"
+    msg = None
+    conv = None
+    if not is_wa:
+        conv = Conversation(
+            lead_id=appr.lead_id,
+            campaign_id=appr.campaign_id,
+            subject=final_subject,
+            status="open",
+            last_message_at=datetime.now(timezone.utc),
+        )
+        db.add(conv)
+        db.flush()
+        settings = get_settings()
+        msg = Message(
+            conversation_id=conv.id,
+            approval_id=appr.id,
+            direction=MessageDirection.OUTBOUND.value,
+            sender=settings.email_from_address,
+            recipient=appr.recipient_email,
+            subject=final_subject,
+            body=final_body,
+            content_hash=final_hash,
+            status=MessageStatus.APPROVED.value,
+        )
+        db.add(msg)
 
     lead = db.get(Lead, appr.lead_id)
     if lead and lead.status in {LeadStatus.DISCOVERED.value, LeadStatus.QUALIFIED.value, LeadStatus.READY_FOR_REVIEW.value}:
         lead.status = LeadStatus.APPROVED.value
         lead.last_activity_at = datetime.now(timezone.utc)
 
-    db.add(Activity(lead_id=appr.lead_id, activity_type="approval", summary=f"Outreach approved by {user.full_name} (hash {final_hash[:10]}).", actor_name=user.full_name))
-    db.add(AuditLog(actor_email=user.email, action="approval.approved", resource_type="approval", resource_id=str(appr.id), details={"content_hash": final_hash}))
+    ch_note = "WhatsApp proposal approved (ready for manual one-click send)" if is_wa else f"Outreach approved by {user.full_name} (hash {final_hash[:10]})."
+    db.add(Activity(lead_id=appr.lead_id, activity_type="approval", summary=ch_note, actor_name=user.full_name))
+    db.add(AuditLog(actor_email=user.email, action="approval.approved", resource_type="approval", resource_id=str(appr.id), details={"content_hash": final_hash, "channel": "whatsapp" if is_wa else "email"}))
     db.commit()
 
     thread_id = _find_waiting_run_thread_id(db, appr)
@@ -233,8 +247,8 @@ def approve_message(
 
     db.refresh(appr)
     result = _serialize_approval(appr, db)
-    result["message_id"] = str(msg.id)
-    result["conversation_id"] = str(conv.id)
+    result["message_id"] = str(msg.id) if msg else None
+    result["conversation_id"] = str(conv.id) if conv else None
     if resume_info is not None:
         result["langgraph_resume"] = resume_info
     return success_response(result)
@@ -427,45 +441,62 @@ def redraft_approval(
         else ""
     )
 
-    res = gw.draft_outreach(
-        business_name=lead.business_name,
-        specialty=lead.specialty,
-        city=lead.city,
-        service_offering=camp_offering,
-        audit_findings=findings,
-        has_website=bool(lead.website_url),
-        audit_metrics=audit_metrics,
-        campaign_checks=campaign_checks,
-        online_presence=online_presence,
-        company_profile=company_profile,
-        matched_offering=matched,
-        research_summary=latest_research.summary if latest_research else "",
-        campaign_context=campaign_context,
-        sender_name=ws_cfg.get("sender_name", ""),
-        email_signature=ws_cfg.get("email_signature", ""),
-        booking_url=ws_cfg.get("booking_url", ""),
-        recipient_name=recipient_name,
-        audit_report_url=audit_report_url,
-    )
-    draft = res.structured or generate_outreach_draft(
-        business_name=lead.business_name,
-        specialty=lead.specialty,
-        city=lead.city,
-        service_offering=camp_offering,
-        audit_findings=findings,
-        has_website=bool(lead.website_url),
-        audit_metrics=audit_metrics,
-        campaign_checks=campaign_checks,
-        online_presence=online_presence,
-        company_profile=company_profile,
-        matched_offering=matched,
-        research_summary=latest_research.summary if latest_research else "",
-        sender_name=ws_cfg.get("sender_name", ""),
-        email_signature=ws_cfg.get("email_signature", ""),
-        booking_url=ws_cfg.get("booking_url", ""),
-        recipient_name=recipient_name,
-        audit_report_url=audit_report_url,
-    )
+    is_wa_appr = (appr.recipient_email or "").lower().startswith("whatsapp:") or (appr.compliance_checks or {}).get("channel") == "whatsapp"
+    if is_wa_appr:
+        from ai.services.personalization import generate_whatsapp_proposal
+        draft = generate_whatsapp_proposal(
+            business_name=lead.business_name,
+            specialty=lead.specialty,
+            city=lead.city,
+            service_offering=camp_offering,
+            campaign_checks=campaign_checks,
+            online_presence=online_presence,
+            has_website=bool((lead.website_url or "").strip()) and not bool(audit_metrics.get("is_social_only")),
+            company_name=company_profile.get("company_name") or ws_cfg.get("sender_name") or "AKA Innovations",
+            company_url=company_profile.get("website_url") or "https://www.akainnovations.com",
+            audit_report_url=audit_report_url,
+        )
+        res = type("LocalRes", (), {"provider": "local", "model": "whatsapp-template-v1", "prompt_tokens": 0, "completion_tokens": 0, "estimated_cost_inr": 0.0, "fallback_used": False})()
+    else:
+        res = gw.draft_outreach(
+            business_name=lead.business_name,
+            specialty=lead.specialty,
+            city=lead.city,
+            service_offering=camp_offering,
+            audit_findings=findings,
+            has_website=bool(lead.website_url),
+            audit_metrics=audit_metrics,
+            campaign_checks=campaign_checks,
+            online_presence=online_presence,
+            company_profile=company_profile,
+            matched_offering=matched,
+            research_summary=latest_research.summary if latest_research else "",
+            campaign_context=campaign_context,
+            sender_name=ws_cfg.get("sender_name", ""),
+            email_signature=ws_cfg.get("email_signature", ""),
+            booking_url=ws_cfg.get("booking_url", ""),
+            recipient_name=recipient_name,
+            audit_report_url=audit_report_url,
+        )
+        draft = res.structured or generate_outreach_draft(
+            business_name=lead.business_name,
+            specialty=lead.specialty,
+            city=lead.city,
+            service_offering=camp_offering,
+            audit_findings=findings,
+            has_website=bool(lead.website_url),
+            audit_metrics=audit_metrics,
+            campaign_checks=campaign_checks,
+            online_presence=online_presence,
+            company_profile=company_profile,
+            matched_offering=matched,
+            research_summary=latest_research.summary if latest_research else "",
+            sender_name=ws_cfg.get("sender_name", ""),
+            email_signature=ws_cfg.get("email_signature", ""),
+            booking_url=ws_cfg.get("booking_url", ""),
+            recipient_name=recipient_name,
+            audit_report_url=audit_report_url,
+        )
 
     appr.subject = draft["email_subject"].strip()
     appr.body = draft["email_body"].strip()

@@ -38,8 +38,8 @@ def calculate_opportunity_score(
 
     industry_relevance = 92.0 if spec_key in HIGH_FIT_CATEGORIES else 75.0
     if not website_url:
-        website_gap = 90.0
-        website_reason = "No website URL on record — high opportunity for a new website or portal"
+        website_gap = 98.0
+        website_reason = "No website URL on record — highest-priority opportunity for a new website or portal"
     elif audit_score is None:
         website_gap = 60.0
         website_reason = "Website present but not yet audited"
@@ -47,7 +47,7 @@ def calculate_opportunity_score(
         website_gap = round(max(15.0, min(100.0, 100.0 - audit_score + 15.0)), 1)
         website_reason = f"Audit score {audit_score}/100 indicates measurable improvement potential"
 
-    service_fit = 90.0 if (not website_url or (audit_score is not None and audit_score < 75)) else 70.0
+    service_fit = 95.0 if not website_url else (90.0 if (audit_score is not None and audit_score < 75) else 70.0)
     contact_quality = 95.0 if (has_email and has_phone) else 72.0 if has_email else 50.0 if has_phone else 20.0
     geographic_fit = 95.0 if city_key in PRIORITY_CITIES else 65.0
     business_viability = 85.0 if verified else 68.0

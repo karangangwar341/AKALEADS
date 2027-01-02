@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from ai.graphs.checkpointer import get_checkpointer
 from ai.model_gateway.gateway import ModelGateway
 from ai.services.company_profile import load_company_profile, match_best_offering
-from ai.services.personalization import generate_outreach_draft
+from ai.services.personalization import generate_outreach_draft, generate_whatsapp_proposal, normalize_whatsapp_digits
 from ai.services.scoring import calculate_opportunity_score
 from config import get_settings
 from core.enums import ApprovalStatus, LeadStatus
@@ -41,7 +41,7 @@ from database.models import (
 )
 from database.session import SessionLocal
 from events.outbox import emit_event
-from integrations.crawling.auditor import run_website_audit
+from integrations.crawling.auditor import run_no_website_online_presence_audit, run_website_audit
 from integrations.crawling.campaign_checks import build_campaign_context_dict
 from integrations.crawling.ssrf import UnsafeURLError, validate_safe_url
 from integrations.email.policy import is_recipient_suppressed
@@ -231,6 +231,7 @@ def _node_crawl_and_audit_website(state: ProspectState) -> dict[str, Any]:
                 lead.website_url,
                 timeout_seconds=settings.crawl_timeout_seconds,
                 max_bytes=settings.crawl_max_bytes,
+                max_pages=settings.crawl_max_pages,
                 pagespeed_api_key=settings.pagespeed_api_key,
                 use_browser_fallback=settings.crawl_use_browser_fallback,
                 browser_timeout_ms=settings.crawl_browser_timeout_ms,
@@ -346,6 +347,56 @@ def _node_reuse_existing_audit(state: ProspectState) -> dict[str, Any]:
             .where(WebsiteAudit.lead_id == lead.id, WebsiteAudit.status == "completed")
             .order_by(WebsiteAudit.created_at.desc())
         )
+        if not existing_audit and lead and not (lead.website_url or "").strip() and not state.get("skip_live_crawl"):
+            settings = get_settings()
+            camp = db.get(Campaign, UUID(state["campaign_id"])) if state.get("campaign_id") else None
+            if not camp:
+                cl = db.scalars(select(CampaignLead).where(CampaignLead.lead_id == lead.id).order_by(CampaignLead.created_at.desc())).first()
+                if cl:
+                    camp = db.get(Campaign, cl.campaign_id)
+            srows = list(db.scalars(select(LeadSource).where(LeadSource.lead_id == lead.id)).all())
+            nw_res = run_no_website_online_presence_audit(
+                lead_context={
+                    "business_name": lead.business_name,
+                    "city": lead.city,
+                    "specialty": lead.specialty,
+                    "email": lead.email or "",
+                    "lead_sources": [{"provider": s.provider, "source_url": s.source_url, "raw_reference": s.raw_reference or {}} for s in srows],
+                    "enable_web_search": bool(settings.search_enable_ddgs),
+                },
+                campaign_context=build_campaign_context_dict(camp),
+            )
+            existing_audit = WebsiteAudit(
+                lead_id=lead.id,
+                target_url=nw_res.target_url,
+                final_url="",
+                status="completed",
+                http_status=None,
+                has_ssl=False,
+                overall_score=nw_res.overall_score,
+                category_scores=nw_res.category_scores,
+                page_metadata=nw_res.page_metadata,
+                pages_crawled=0,
+                recommended_service=nw_res.recommended_service,
+                summary=nw_res.summary,
+                completed_at=_utcnow(),
+            )
+            db.add(existing_audit)
+            db.flush()
+            for f in nw_res.findings:
+                db.add(AuditFinding(
+                    audit_id=existing_audit.id,
+                    category=f.category,
+                    severity=f.severity,
+                    title=f.title,
+                    description=f.description,
+                    page_url=f.page_url,
+                    evidence=f.evidence,
+                    fact_type=f.fact_type,
+                    confidence=f.confidence,
+                    verified=True,
+                ))
+            lead.audit_score = nw_res.overall_score
         if existing_audit:
             existing_findings = db.scalars(select(AuditFinding).where(AuditFinding.audit_id == existing_audit.id)).all()
             findings_dicts = [
@@ -727,10 +778,15 @@ def _node_check_approval_eligibility(state: ProspectState) -> dict[str, Any]:
         if suppressed:
             _record_step(db, run_id, "check_approval_eligibility", "completed", t0, {"eligible": False, "reason": "suppressed"})
             return {"eligible_for_approval": False, "skip_reason": "suppressed"}
-        if not lead or not lead.email:
-            _record_step(db, run_id, "check_approval_eligibility", "completed", t0, {"eligible": False, "reason": "missing_email"})
-            return {"eligible_for_approval": False, "skip_reason": "missing_email"}
-        _record_step(db, run_id, "check_approval_eligibility", "completed", t0, {"eligible": True})
+        if not lead:
+            _record_step(db, run_id, "check_approval_eligibility", "completed", t0, {"eligible": False, "reason": "missing_lead"})
+            return {"eligible_for_approval": False, "skip_reason": "missing_lead"}
+        wa_digits = normalize_whatsapp_digits(lead.phone or "")
+        if not lead.email and not wa_digits:
+            _record_step(db, run_id, "check_approval_eligibility", "completed", t0, {"eligible": False, "reason": "missing_contact"})
+            return {"eligible_for_approval": False, "skip_reason": "missing_contact"}
+        channel = "email" if lead.email else "whatsapp"
+        _record_step(db, run_id, "check_approval_eligibility", "completed", t0, {"eligible": True, "channel": channel})
         return {"eligible_for_approval": True, "skip_reason": None}
     finally:
         if owns:
@@ -751,7 +807,31 @@ def _node_create_approval_record(state: ProspectState) -> dict[str, Any]:
         draft = state.get("draft") or {}
         findings = state.get("audit_findings") or []
 
-        chash = compute_content_hash(lead.email, draft["email_subject"], draft["email_body"])
+        is_whatsapp = not (lead.email or "").strip()
+        if is_whatsapp:
+            wa_digits = normalize_whatsapp_digits(lead.phone or "")
+            recipient = f"whatsapp:{wa_digits}"
+            latest_audit = db.scalars(
+                select(WebsiteAudit).where(WebsiteAudit.lead_id == lead.id, WebsiteAudit.status == "completed").order_by(WebsiteAudit.created_at.desc())
+            ).first()
+            meta = (latest_audit.page_metadata or {}) if latest_audit else {}
+            camp = db.get(Campaign, campaign_id) if campaign_id else None
+            wa_url = build_audit_share_url(latest_audit.id, db=db, business_name=lead.business_name, ttl_days=60, created_by="langgraph-runtime") if latest_audit else ""
+            wa_draft = generate_whatsapp_proposal(
+                business_name=lead.business_name,
+                specialty=lead.specialty,
+                city=lead.city,
+                service_offering=(camp.service_offering if camp else "") or state.get("service_offering") or "Custom Business Website",
+                campaign_checks=meta.get("campaign_checks") or [],
+                online_presence=meta.get("online_presence") or None,
+                has_website=bool((lead.website_url or "").strip()) and not bool(meta.get("is_social_only")),
+                audit_report_url=wa_url,
+            )
+            draft = wa_draft
+        else:
+            recipient = lead.email.lower().strip()
+
+        chash = compute_content_hash(recipient, draft["email_subject"], draft["email_body"])
         prioritized_findings = sorted(
             findings,
             key=lambda x: (
@@ -762,7 +842,7 @@ def _node_create_approval_record(state: ProspectState) -> dict[str, Any]:
         appr = Approval(
             lead_id=lead.id,
             campaign_id=campaign_id,
-            recipient_email=lead.email.lower().strip(),
+            recipient_email=recipient,
             subject=draft["email_subject"],
             body=draft["email_body"],
             content_hash=chash,
@@ -775,8 +855,10 @@ def _node_create_approval_record(state: ProspectState) -> dict[str, Any]:
                 else []
             ),
             compliance_checks={
+                "channel": "whatsapp" if is_whatsapp else "email",
+                "manual_whatsapp_only": is_whatsapp,
                 "suppression_clear": True,
-                "has_opt_out_notice": "unsubscribe" in draft["email_body"].lower(),
+                "has_opt_out_notice": ("stop" in draft["email_body"].lower()) if is_whatsapp else ("unsubscribe" in draft["email_body"].lower()),
                 "no_medical_claims": True,
                 "source_verified": bool(lead.verified),
             },
