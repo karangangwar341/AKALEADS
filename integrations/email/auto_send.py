@@ -120,8 +120,8 @@ def evaluate_auto_send_checklist(
     )
 
     quiet_ok = (not bool(getattr(settings, "outbound_enforce_quiet_hours", False))) or is_within_quiet_hours(
-        int(getattr(settings, "outbound_start_hour_ist", 9)),
-        int(getattr(settings, "outbound_end_hour_ist", 20)),
+        start_hour_ist=int(getattr(settings, "outbound_start_hour_ist", 9)),
+        end_hour_ist=int(getattr(settings, "outbound_end_hour_ist", 20)),
     )
     campaign_ok = True
     if campaign_id is not None:

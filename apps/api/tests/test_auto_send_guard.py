@@ -172,6 +172,23 @@ def test_auto_send_blocks_junk_scraped_emails_and_generic_names():
         assert not ok3 and checks3["valid_business_name"] is False
 
 
+def test_auto_send_quiet_hours_check_does_not_crash():
+    Base.metadata.create_all(bind=engine)
+    with SessionLocal() as db:
+        lead, appr = _seed_lead_and_approval(db, email=f"qh-{uuid4().hex[:5]}@clinic.example", body=GOOD_BODY)
+        qh_settings = _fake_settings()
+        qh_settings.outbound_enforce_quiet_hours = True
+        qh_settings.outbound_start_hour_ist = 0
+        qh_settings.outbound_end_hour_ist = 24
+        ok, checks = evaluate_auto_send_checklist(
+            db, lead=lead, recipient=lead.email, subject=appr.subject, body=GOOD_BODY,
+            opportunity_score=90.0, campaign_id=None,
+            ws_cfg={"auto_send_enabled": True, "auto_send_min_score": 70, "auto_send_daily_cap": 10},
+            settings=qh_settings,
+        )
+        assert ok is True and checks["quiet_hours_ok"] is True
+
+
 def test_auto_send_dispatches_and_respects_daily_cap():
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
